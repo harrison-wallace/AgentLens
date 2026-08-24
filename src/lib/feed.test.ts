@@ -15,6 +15,7 @@ import {
   splitPath,
   summarizeBatch,
   toggleKindFilter,
+  toolAppearsInFeed,
 } from "./feed";
 import type { FsEvent, FsEventKind } from "./protocol";
 
@@ -232,6 +233,50 @@ describe("presentFeedEntries", () => {
       "b2",
       "b3",
     ]);
+  });
+
+  it("keeps tool batches in time sort and drops them under a kind filter", () => {
+    const tools = {
+      kind: "tools" as const,
+      id: "t1",
+      at: 280,
+      calls: [
+        {
+          agent: "grok" as const,
+          sessionId: "s1",
+          tool: "grep",
+          summary: null,
+          paths: ["src/a.ts"],
+          sidechain: false,
+        },
+      ],
+    };
+    const entries = [batches[0]!, tools, gap];
+    expect(presentFeedEntries(entries, new Set(), "time").map((e) => e.id)).toEqual([
+      "b1",
+      "t1",
+      "g1",
+    ]);
+    expect(
+      presentFeedEntries(entries, new Set<FsEventKind>(["modified"]), "time").map((e) => e.id),
+    ).toEqual(["b1", "g1"]);
+  });
+});
+
+describe("toolAppearsInFeed", () => {
+  it("hides file-mutating tools that already show as fs rows", () => {
+    expect(toolAppearsInFeed("Edit")).toBe(false);
+    expect(toolAppearsInFeed("MultiEdit")).toBe(false);
+    expect(toolAppearsInFeed("search_replace")).toBe(false);
+    expect(toolAppearsInFeed("Write")).toBe(false);
+  });
+
+  it("shows search, read, list, and shell", () => {
+    expect(toolAppearsInFeed("grep")).toBe(true);
+    expect(toolAppearsInFeed("read_file")).toBe(true);
+    expect(toolAppearsInFeed("list_dir")).toBe(true);
+    expect(toolAppearsInFeed("run_terminal_command")).toBe(true);
+    expect(toolAppearsInFeed("mcp__github__search_issues")).toBe(true);
   });
 });
 

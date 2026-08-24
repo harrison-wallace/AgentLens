@@ -2,6 +2,13 @@ import { create } from "zustand";
 import { agentSessions } from "../lib/tauri";
 import type { AgentActivity, AgentEvent, AgentKind, SessionRef } from "../lib/protocol";
 
+/** The most recent tool call on a session: name, paths, and when. */
+export interface LastTool {
+  name: string;
+  paths: string[];
+  at: number;
+}
+
 /**
  * One agent session the UI is tracking, with the extra counters the
  * session panel needs that the protocol `SessionRef` does not carry.
@@ -11,6 +18,8 @@ import type { AgentActivity, AgentEvent, AgentKind, SessionRef } from "../lib/pr
  * re-derived from the backend, because the poller only reports deltas.
  * `filesTouched` is unique `toolCall.paths` for this session; uniqueness
  * lives in `filesBySession`, not on the store object.
+ * `lastTool` is the most recent tool name + paths; `recentTools` is the
+ * last few distinct names, newest first, for the session-list strip.
  */
 export interface AgentSession {
   id: string;
@@ -22,6 +31,8 @@ export interface AgentSession {
   filesTouched: number;
   sidechainCalls: number;
   startedAt: number;
+  lastTool: LastTool | null;
+  recentTools: string[];
 }
 
 interface AgentStore {
@@ -51,6 +62,8 @@ function fromRef(ref: SessionRef): AgentSession {
     sidechainCalls: 0,
     // The protocol has no start time; last activity is the honest floor.
     startedAt: ref.lastActivity,
+    lastTool: null,
+    recentTools: [],
   };
 }
 
@@ -63,12 +76,48 @@ function matchSession(session: AgentSession, agent: AgentKind | undefined, id: s
   return agent ? sameSession(session, agent, id) : session.id === id;
 }
 
+/**
+ * Session id on a poller event.
+ *
+ * `rename_all` on a Rust enum does not rename struct-variant fields, so a
+ * daemon from before `rename_all_fields` sends `session_id`. The UI type is
+ * `sessionId`. Reading only the camelCase name seeded a second row: the
+ * idle `AgentSessions` ref with the real id, and a working ghost with no id.
+ */
+function eventSessionId(event: AgentEvent): string | undefined {
+  if (typeof event.sessionId === "string" && event.sessionId.length > 0) {
+    return event.sessionId;
+  }
+  const snake = (event as AgentEvent & { session_id?: unknown }).session_id;
+  if (typeof snake === "string" && snake.length > 0) {
+    return snake;
+  }
+  return undefined;
+}
+
 export function sessionKey(agent: AgentKind, id: string): string {
   return `${agent}\0${id}`;
 }
 
 /** Unique workspace-relative paths seen on toolCall.paths, keyed by sessionKey. */
 const filesBySession = new Map<string, Set<string>>();
+
+/** Distinct tool names kept on the session row. Newest first. */
+const RECENT_TOOLS_CAP = 6;
+
+function rememberTool(
+  session: AgentSession,
+  tool: string,
+  paths: readonly string[],
+  at: number,
+): Pick<AgentSession, "lastTool" | "recentTools"> {
+  const lastTool: LastTool = { name: tool, paths: [...paths], at };
+  const recent =
+    session.recentTools[0] === tool
+      ? session.recentTools
+      : [tool, ...session.recentTools.filter((name) => name !== tool)].slice(0, RECENT_TOOLS_CAP);
+  return { lastTool, recentTools: recent };
+}
 
 function uniqueFiles(agent: AgentKind, id: string, paths: readonly string[]): number {
   const key = sessionKey(agent, id);
@@ -110,6 +159,8 @@ function upsert(
       filesTouched: 0,
       sidechainCalls: 0,
       startedAt: at,
+      lastTool: null,
+      recentTools: [],
     }),
     ...sessions,
   ];
@@ -133,17 +184,19 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     let sessions = get().sessions;
 
     for (const event of events) {
+      const sessionId = eventSessionId(event);
+      if (!sessionId) continue;
       switch (event.kind) {
         case "sessionStarted": {
           // A re-start for a pair we already hold is a re-open after a
           // reconnect, not a second row.
-          const existing = sessions.find((s) => sameSession(s, event.agent, event.sessionId));
+          const existing = sessions.find((s) => sameSession(s, event.agent, sessionId));
           if (existing) {
             // Do not force `working`. The poller re-emits SessionStarted
             // after open/reconnect for sessions it just discovered; activity
             // already came from AgentSessions or a later ActivityChanged.
             sessions = sessions.map((s) =>
-              sameSession(s, event.agent, event.sessionId)
+              sameSession(s, event.agent, sessionId)
                 ? {
                     ...s,
                     agent: event.agent,
@@ -155,7 +208,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
           } else {
             sessions = [
               {
-                id: event.sessionId,
+                id: sessionId,
                 agent: event.agent,
                 title: event.title,
                 lastActivity: event.at,
@@ -164,6 +217,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
                 filesTouched: 0,
                 sidechainCalls: 0,
                 startedAt: event.at,
+                lastTool: null,
+                recentTools: [],
               },
               ...sessions,
             ];
@@ -172,15 +227,15 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         }
         case "sessionEnded": {
           for (const session of sessions) {
-            if (matchSession(session, event.agent, event.sessionId)) {
+            if (matchSession(session, event.agent, sessionId)) {
               filesBySession.delete(sessionKey(session.agent, session.id));
             }
           }
-          sessions = sessions.filter((s) => !matchSession(s, event.agent, event.sessionId));
+          sessions = sessions.filter((s) => !matchSession(s, event.agent, sessionId));
           break;
         }
         case "activityChanged": {
-          sessions = upsert(sessions, event.agent, event.sessionId, event.at, (s) => ({
+          sessions = upsert(sessions, event.agent, sessionId, event.at, (s) => ({
             ...s,
             activity: event.activity,
             lastActivity: event.at,
@@ -188,12 +243,13 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
           break;
         }
         case "toolCall": {
-          sessions = upsert(sessions, event.agent, event.sessionId, event.at, (s) => ({
+          sessions = upsert(sessions, event.agent, sessionId, event.at, (s) => ({
             ...s,
             toolCalls: s.toolCalls + 1,
             sidechainCalls: s.sidechainCalls + (event.sidechain ? 1 : 0),
             filesTouched: uniqueFiles(s.agent, s.id, event.paths),
             lastActivity: event.at,
+            ...rememberTool(s, event.tool, event.paths, event.at),
           }));
           break;
         }
@@ -201,7 +257,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
           // Notes do not change activity or tallies; bump last-seen only
           // so a chatty session does not look abandoned. last-prompt records
           // carry no timestamp (at: 0) — a zero must not rewind the clock.
-          sessions = upsert(sessions, event.agent, event.sessionId, event.at, (s) => ({
+          sessions = upsert(sessions, event.agent, sessionId, event.at, (s) => ({
             ...s,
             lastActivity: Math.max(s.lastActivity, event.at),
           }));
@@ -229,6 +285,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
           filesTouched: known.filesTouched,
           sidechainCalls: known.sidechainCalls,
           startedAt: known.startedAt,
+          lastTool: known.lastTool,
+          recentTools: known.recentTools,
         };
       });
       const keep = new Set(sessions.map((s) => sessionKey(s.agent, s.id)));

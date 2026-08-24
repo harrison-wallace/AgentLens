@@ -18,7 +18,8 @@ import {
   splitPath,
   type FeedSort,
 } from "../lib/feed";
-import { agentMark, agentTextClass } from "../lib/agent";
+import { displayToolName } from "../lib/agent";
+import AgentMark from "./AgentMark";
 import type { Attribution, FsEvent, FsEventKind } from "../lib/protocol";
 
 /** Render at most this many rows per batch; the rest collapse to "+N more". */
@@ -160,6 +161,15 @@ export default function ActivityFeed() {
           presented.map((entry) =>
             entry.kind === "gap" ? (
               <GapMarker key={entry.id} entry={entry} />
+            ) : entry.kind === "tools" ? (
+              <ToolBlock
+                key={entry.id}
+                entry={entry}
+                onSelect={(path) => {
+                  void revealPath(path);
+                  void usePreviewStore.getState().openPermanent(path);
+                }}
+              />
             ) : (
               <FeedBlock
                 key={entry.id}
@@ -360,6 +370,77 @@ function FeedBlock({
 }
 
 /**
+ * A block of observational tool calls (read, grep, shell) — the work that
+ * leaves no filesystem trace, so nothing else in the feed would show it.
+ */
+function ToolBlock({
+  entry,
+  onSelect,
+}: {
+  entry: Extract<FeedEntry, { kind: "tools" }>;
+  onSelect: (path: string) => void;
+}) {
+  const hidden = Math.max(0, entry.calls.length - MAX_ROWS_PER_BATCH);
+  const shown = entry.calls.slice(0, MAX_ROWS_PER_BATCH);
+
+  return (
+    <div className="border-b border-border px-3 py-2">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="shrink-0 text-[11px] text-text-muted">{groupLabel(entry.at)}</span>
+        <span className="shrink-0 text-[11px] tabular-nums text-agent-working">
+          › {entry.calls.length}
+        </span>
+      </div>
+      <ul className="mt-1 flex flex-col gap-0.5">
+        {shown.map((call, i) => {
+          const path = call.paths[0];
+          const split = path ? splitPath(path) : null;
+          const extra = call.paths.length > 1 ? ` +${call.paths.length - 1}` : "";
+          const label = `${displayToolName(call.tool)}${call.sidechain ? " sub" : ""}`;
+          return (
+            <li key={`${call.sessionId}:${call.tool}:${i}`}>
+              {path ? (
+                <button
+                  type="button"
+                  onClick={() => onSelect(path)}
+                  title={path}
+                  className="flex w-full items-baseline gap-2 px-1 py-0.5 text-left text-xs hover:bg-hover"
+                >
+                  <span className="flex w-3 shrink-0 justify-center self-center">
+                    {call.agent && <AgentMark agent={call.agent} />}
+                  </span>
+                  <span className="shrink-0 text-[11px] text-agent-working">{label}</span>
+                  <span className="min-w-0 shrink truncate text-text-body">{split?.name}</span>
+                  {split?.dir && (
+                    <span className="truncate-start min-w-0 flex-1 text-[11px] text-text-muted">
+                      <bdi>{split.dir}</bdi>
+                    </span>
+                  )}
+                  {extra && <span className="shrink-0 text-[11px] text-text-ash">{extra}</span>}
+                </button>
+              ) : (
+                <div className="flex w-full items-baseline gap-2 px-1 py-0.5 text-xs">
+                  <span className="flex w-3 shrink-0 justify-center self-center">
+                    {call.agent && <AgentMark agent={call.agent} />}
+                  </span>
+                  <span className="min-w-0 truncate text-[11px] text-agent-working">{label}</span>
+                  {call.summary && (
+                    <span className="min-w-0 truncate text-[11px] text-text-ash">
+                      {call.summary}
+                    </span>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {hidden > 0 && <p className="mt-1 px-1 text-[11px] text-text-muted">+{hidden} more</p>}
+    </div>
+  );
+}
+
+/**
  * Provider mark + tool (+ optional summary). `viaCommand` is visibly lower
  * confidence — a shell tool claiming a file is weaker than Edit naming it.
  */
@@ -379,11 +460,8 @@ function AttributionBadge({ attribution }: { attribution: Attribution }) {
       }`}
       title={title}
     >
-      <span
-        className={`w-3 shrink-0 text-center font-medium ${agentTextClass(attribution.agent)}`}
-        aria-hidden
-      >
-        {agentMark(attribution.agent)}
+      <span className="flex w-3 shrink-0 justify-center self-center" aria-hidden>
+        <AgentMark agent={attribution.agent} />
       </span>
       <span className="shrink-0">{toolPart}</span>
       {attribution.sidechain && <span className="shrink-0 text-text-ash">sub</span>}

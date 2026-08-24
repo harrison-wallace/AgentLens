@@ -507,10 +507,20 @@ pub struct SessionRef {
 /// One thing an agent did, normalized across providers. Everything
 /// downstream — correlation, the feed, the session panel — consumes only
 /// this, so adding a provider touches nothing outside `agents/`.
+///
+/// `rename_all` on an enum renames *variants*, not their fields. Fields must
+/// be camelCase on the wire (see `docs/PROTOCOL.md`); `rename_all_fields`
+/// does that. `session_id` is accepted as an alias so a daemon from before
+/// this fix still deserializes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum AgentEvent {
     SessionStarted {
+        #[serde(alias = "session_id")]
         session_id: String,
         agent: AgentKind,
         title: Option<String>,
@@ -520,6 +530,7 @@ pub enum AgentEvent {
     /// slashes like every other path in the protocol, and exclude anything
     /// the tool touched outside the workspace.
     ToolCall {
+        #[serde(alias = "session_id")]
         session_id: String,
         /// Absent on events from an older daemon of this protocol version.
         #[serde(default)]
@@ -535,6 +546,7 @@ pub enum AgentEvent {
     /// The instruction the session is currently working on — the "why" behind
     /// the tool calls around it.
     AssistantNote {
+        #[serde(alias = "session_id")]
         session_id: String,
         #[serde(default)]
         agent: Option<AgentKind>,
@@ -545,6 +557,7 @@ pub enum AgentEvent {
     /// never as a heartbeat — the UI re-renders the header indicator from
     /// these, and a no-op event would thrash it for nothing.
     ActivityChanged {
+        #[serde(alias = "session_id")]
         session_id: String,
         #[serde(default)]
         agent: Option<AgentKind>,
@@ -552,6 +565,7 @@ pub enum AgentEvent {
         activity: AgentActivity,
     },
     SessionEnded {
+        #[serde(alias = "session_id")]
         session_id: String,
         #[serde(default)]
         agent: Option<AgentKind>,
@@ -866,6 +880,45 @@ mod tests {
             ConnectionTarget::Ssh { host: "a".into() }.host_key(),
             ConnectionTarget::Ssh { host: "b".into() }.host_key()
         );
+    }
+
+    #[test]
+    fn agent_event_fields_are_camel_case_on_the_wire() {
+        // `rename_all` on an enum renames variants, not struct-variant
+        // fields. Without `rename_all_fields`, `session_id` goes out as
+        // `session_id` and the UI (`sessionId`) treats it as a second row.
+        let event = AgentEvent::SessionStarted {
+            session_id: "s1".into(),
+            agent: AgentKind::Grok,
+            title: Some("t".into()),
+            at: 1,
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["kind"], "sessionStarted");
+        assert_eq!(json["sessionId"], "s1");
+        assert!(json.get("session_id").is_none(), "{json}");
+        assert_eq!(json["agent"], "grok");
+    }
+
+    #[test]
+    fn an_older_agent_event_with_snake_case_session_id_still_deserializes() {
+        let json = serde_json::json!({
+            "kind": "activityChanged",
+            "session_id": "s1",
+            "agent": "grok",
+            "at": 2,
+            "activity": { "kind": "idle" }
+        });
+        let event: AgentEvent = serde_json::from_value(json).unwrap();
+        match event {
+            AgentEvent::ActivityChanged {
+                session_id, agent, ..
+            } => {
+                assert_eq!(session_id, "s1");
+                assert_eq!(agent, Some(AgentKind::Grok));
+            }
+            other => panic!("expected ActivityChanged, got {other:?}"),
+        }
     }
 
     #[test]

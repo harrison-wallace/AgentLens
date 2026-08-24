@@ -1,6 +1,7 @@
 import { create } from "zustand";
-import { clampFeedMaxEntries, DEFAULT_FEED_MAX_ENTRIES } from "../lib/feed";
-import type { AgentKind, AttributedEvent, Attribution, FsEvent } from "../lib/protocol";
+import { clampFeedMaxEntries, DEFAULT_FEED_MAX_ENTRIES, toolAppearsInFeed } from "../lib/feed";
+import type { FeedToolCall } from "../lib/feed";
+import type { AgentEvent, AgentKind, AttributedEvent, Attribution, FsEvent } from "../lib/protocol";
 
 /**
  * The feed renders every entry it holds, so this bound is a DOM-node budget
@@ -32,6 +33,12 @@ export type FeedEntry =
       attributions: Record<string, Attribution>;
     }
   | {
+      kind: "tools";
+      id: string;
+      at: number;
+      calls: FeedToolCall[];
+    }
+  | {
       kind: "gap";
       id: string;
       at: number;
@@ -48,6 +55,48 @@ export interface SessionTotals {
 
 const EMPTY_TOTALS: SessionTotals = { created: 0, deleted: 0 };
 
+/** How long one tools block stays open for later calls to fold into. */
+const TOOL_MERGE_MS = 2_000;
+/** Cap so a chatty poll cannot balloon one tools block. */
+const MAX_CALLS_PER_ENTRY = 40;
+
+function toolEventSessionId(event: AgentEvent): string | undefined {
+  if (event.kind !== "toolCall") return undefined;
+  if (typeof event.sessionId === "string" && event.sessionId.length > 0) {
+    return event.sessionId;
+  }
+  const snake = (event as AgentEvent & { session_id?: unknown }).session_id;
+  if (typeof snake === "string" && snake.length > 0) return snake;
+  return undefined;
+}
+
+/**
+ * Fold a `tool_started` marker into the `tool_completed` event that follows
+ * it. Grok emits both; only the completed one can carry paths. The start is
+ * therefore the *only* call that may be absorbed — two completed calls of the
+ * same tool are two real calls, even back to back, and both must survive.
+ */
+function mergeToolCalls(existing: FeedToolCall[], incoming: FeedToolCall[]): FeedToolCall[] {
+  const out = existing.slice();
+  for (const call of incoming) {
+    const prev = out[out.length - 1];
+    if (
+      prev &&
+      prev.paths.length === 0 &&
+      call.paths.length > 0 &&
+      prev.sessionId === call.sessionId &&
+      prev.agent === call.agent &&
+      prev.tool === call.tool
+    ) {
+      out[out.length - 1] = call;
+      continue;
+    }
+    out.push(call);
+  }
+  // Trim the oldest: a full block must not silence the calls arriving now.
+  return out.slice(-MAX_CALLS_PER_ENTRY);
+}
+
 interface FeedStore {
   /** Newest-first, bounded at `maxEntries`. */
   entries: FeedEntry[];
@@ -62,6 +111,8 @@ interface FeedStore {
   /** Last agent that claimed each path. Unattributed edits do not clear it. */
   lastAgentByPath: Record<string, AgentKind>;
   addBatch: (events: FsEvent[]) => void;
+  /** Fold observational tool calls (grep, read, shell) into the live feed. */
+  addToolCallsFromEvents: (events: AgentEvent[]) => void;
   /**
    * Merge agent attributions into existing batches. Always arrives after the
    * raw change; null attributions are ignored (already correct as external).
@@ -125,6 +176,42 @@ export const useFeedStore = create<FeedStore>((set, get) => ({
         deleted: prev.deleted + delta.deleted,
       },
     });
+  },
+
+  addToolCallsFromEvents: (events) => {
+    const incoming: FeedToolCall[] = [];
+    for (const event of events) {
+      if (event.kind !== "toolCall") continue;
+      if (!toolAppearsInFeed(event.tool)) continue;
+      const sessionId = toolEventSessionId(event);
+      if (!sessionId) continue;
+      incoming.push({
+        agent: event.agent,
+        sessionId,
+        tool: event.tool,
+        summary: event.summary,
+        paths: event.paths,
+        sidechain: event.sidechain,
+      });
+    }
+    if (incoming.length === 0) return;
+
+    const now = Date.now();
+    const entries = get().entries;
+    const newest = entries[0];
+    // Window runs from when the block opened. Refreshing `at` on every merge
+    // would keep it open forever — the agent poll is faster than TOOL_MERGE_MS.
+    if (newest?.kind === "tools" && now - newest.at < TOOL_MERGE_MS) {
+      const calls = mergeToolCalls(newest.calls, incoming);
+      const next = entries.slice();
+      next[0] = { ...newest, calls };
+      set({ entries: next });
+      return;
+    }
+
+    const calls = mergeToolCalls([], incoming);
+    const entry: FeedEntry = { kind: "tools", id: id(), at: now, calls };
+    set({ entries: [entry, ...entries].slice(0, get().maxEntries) });
   },
 
   // Attribution always lags the raw fs event. Find the newest batch that

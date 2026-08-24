@@ -6,7 +6,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/harrison-wallace/AgentLens/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/harrison-wallace/AgentLens/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/actions/workflow/status/harrison-wallace/AgentLens/release.yml?style=flat-square&label=release)](https://github.com/harrison-wallace/AgentLens/actions/workflows/release.yml)
-[![Version](https://img.shields.io/badge/version-0.10.0-6366f1?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.11.0-6366f1?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app)
@@ -20,7 +20,7 @@ read-only window into what your terminal coding agent (Claude Code, Grok, …)
 is doing to a directory: live file tree, change feed, git status, read-only
 previews. Runs on Windows and Ubuntu.
 
-**Status:** v0.10.0 — the MVP feature set is complete: agent attribution (the
+**Status:** v0.11.0 — the MVP feature set is complete: agent attribution (the
 thing AgentLens exists for), plus remote workspaces over WSL and SSH with no
 manual setup on the remote machine. Still pre-alpha: acceptance testing on
 Windows and Ubuntu is outstanding.
@@ -34,13 +34,14 @@ Windows and Ubuntu is outstanding.
   visibly unattributed. Delegated subagent work is marked `sub`. A live
   indicator in the header shows what each session is doing right now —
   working, waiting on you, or idle — with one chip per session when several
-  are running at once. The session panel lists duration, tool-call count,
-  and files touched.
+  are running at once. The session panel lists the tool each session is
+  running now, plus duration, tool-call count, and files touched.
 - **Live file tree** — virtualized, lazy, gitignore-aware, with git status
   badges, a fading highlight on whatever just changed, and filenames
   coloured by the agent that last touched them.
-- **Activity feed** — filesystem changes grouped per debounced burst; filter
-  and sort from the toolbar, click a row to reveal it in the tree. An
+- **Activity feed** — filesystem changes grouped per debounced burst, plus the
+  agent tool calls that touch no file, such as reads and searches; filter and
+  sort from the toolbar, click a row to reveal it in the tree. An
   `npm install` produces no feed spam. Session +/− totals live in the status
   bar.
 - **Read-only preview** — syntax-highlighted code, images, rendered markdown

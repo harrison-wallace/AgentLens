@@ -2,7 +2,7 @@
  * Pure activity-feed helpers. No React, no Tauri, no jsdom — kept plain so
  * they run under node-environment vitest.
  */
-import type { Attribution, FsEvent, FsEventKind } from "./protocol";
+import type { AgentKind, Attribution, FsEvent, FsEventKind } from "./protocol";
 
 /** Default activity-feed batch cap — live window, not full history. */
 export const DEFAULT_FEED_MAX_ENTRIES = 250;
@@ -64,6 +64,45 @@ export function gapLabel(from: number, to: number | null): string {
   return to === null
     ? `disconnected since ${clockLabel(from)}`
     : `disconnected ${clockLabel(from)}–${clockLabel(to)}`;
+}
+
+/**
+ * Tools that already show up as file create/modify/delete in the feed.
+ * Search, read, grep, list, and shell do not — those belong as tool rows.
+ */
+const FILE_MUTATING_TOOLS = new Set([
+  "edit",
+  "multiedit",
+  "multi_edit",
+  "write",
+  "search_replace",
+  "str_replace",
+  "strreplace",
+  "delete",
+  "notebookedit",
+  "notebook_edit",
+]);
+
+/**
+ * One observed tool call in a tools feed entry. Declared here, not in the
+ * store, so the pure helpers and the store share one shape.
+ */
+export interface FeedToolCall {
+  /** Absent on events from an older daemon; the row then shows no mark. */
+  agent?: AgentKind | undefined;
+  sessionId: string;
+  tool: string;
+  summary: string | null;
+  paths: string[];
+  sidechain: boolean;
+}
+
+/** True when this tool should appear as its own feed row. */
+export function toolAppearsInFeed(tool: string): boolean {
+  const raw = tool.trim();
+  if (!raw) return false;
+  const last = (raw.split("__").pop() ?? raw).toLowerCase().replace(/-/g, "_");
+  return !FILE_MUTATING_TOOLS.has(last);
 }
 
 /**
@@ -215,12 +254,19 @@ type GapEntry = {
   from: number;
   to: number | null;
 };
-type AnyEntry = BatchEntry | GapEntry;
+type ToolsEntry = {
+  kind: "tools";
+  id: string;
+  at: number;
+  calls: FeedToolCall[];
+};
+type AnyEntry = BatchEntry | GapEntry | ToolsEntry;
 
 /**
  * Apply kind filter, optional agent-only filter, and sort. Gaps always
- * survive filtering; under impact sorts they sit after batches (newest gap
- * first) so they don't scramble the ranking. Under time sort the original
+ * survive filtering. Tool batches survive unless a filesystem-kind filter
+ * is on. Under impact sorts, tools sit after file batches and gaps last
+ * so they don't scramble the ranking. Under time sort the original
  * newest-first interleave is preserved.
  */
 export function presentFeedEntries(
@@ -232,6 +278,13 @@ export function presentFeedEntries(
   const filtered: AnyEntry[] = [];
   for (const entry of entries) {
     if (entry.kind === "gap") {
+      filtered.push(entry);
+      continue;
+    }
+    if (entry.kind === "tools") {
+      // Kind filter is filesystem kinds; hide tools while it is on.
+      // Agent-only keeps them — they are all agent work.
+      if (filter.size > 0) continue;
       filtered.push(entry);
       continue;
     }
@@ -247,9 +300,11 @@ export function presentFeedEntries(
   if (sort === "time") return filtered;
 
   const batches: BatchEntry[] = [];
+  const tools: ToolsEntry[] = [];
   const gaps: GapEntry[] = [];
   for (const entry of filtered) {
     if (entry.kind === "gap") gaps.push(entry);
+    else if (entry.kind === "tools") tools.push(entry);
     else batches.push(entry);
   }
 
@@ -268,6 +323,14 @@ export function presentFeedEntries(
     return b.at - a.at;
   });
 
+  tools.sort((a, b) => {
+    if (sort === "events") {
+      const delta = b.calls.length - a.calls.length;
+      if (delta !== 0) return delta;
+    }
+    return b.at - a.at;
+  });
+
   gaps.sort((a, b) => b.at - a.at);
-  return [...batches, ...gaps];
+  return [...batches, ...tools, ...gaps];
 }

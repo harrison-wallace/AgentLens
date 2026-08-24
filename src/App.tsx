@@ -127,6 +127,7 @@ export default function App() {
     // and dropping the handle would leak it.
     const agentEvents = onAgentEvents((events) => {
       useAgentStore.getState().apply(events);
+      useFeedStore.getState().addToolCallsFromEvents(events);
     });
     const attributed = onAttributedChanges((events) => {
       useFeedStore.getState().applyAttribution(events);

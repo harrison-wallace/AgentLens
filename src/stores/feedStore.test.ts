@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { useFeedStore } from "./feedStore";
-import type { FsEvent } from "../lib/protocol";
+import type { AgentEvent, FsEvent } from "../lib/protocol";
 
 function change(path: string, kind: FsEvent["kind"] = "modified"): FsEvent {
   return { kind, path, isDir: false, at: Date.now() };
@@ -248,4 +248,80 @@ describe("feedStore", () => {
     store.clear();
     expect(useFeedStore.getState().lastAgentByPath).toEqual({});
   });
+
+  it("adds observational tool calls and skips file-mutating ones", () => {
+    const store = useFeedStore.getState();
+    store.addToolCallsFromEvents([
+      tool("Edit", ["a.ts"]),
+      tool("grep", ["src/lib/feed.ts"]),
+      tool("read_file", ["src/stores/feedStore.ts"]),
+    ]);
+    const entries = useFeedStore.getState().entries;
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.kind).toBe("tools");
+    if (entries[0]?.kind !== "tools") return;
+    expect(entries[0].calls.map((c) => c.tool)).toEqual(["grep", "read_file"]);
+  });
+
+  it("merges a started call with the completed call of the same tool", () => {
+    const store = useFeedStore.getState();
+    store.addToolCallsFromEvents([tool("grep", []), tool("grep", ["src/a.ts"])]);
+    const entry = useFeedStore.getState().entries[0];
+    expect(entry?.kind).toBe("tools");
+    if (entry?.kind !== "tools") return;
+    expect(entry.calls).toHaveLength(1);
+    expect(entry.calls[0]?.paths).toEqual(["src/a.ts"]);
+  });
+
+  it("keeps two real calls of the same tool as two rows", () => {
+    const store = useFeedStore.getState();
+    // Grok emits tool_started (no paths) then tool_completed (paths) for each
+    // call. Two reads in a row must stay two rows, not collapse to the last.
+    store.addToolCallsFromEvents([
+      tool("read_file", []),
+      tool("read_file", ["a.ts"]),
+      tool("read_file", []),
+      tool("read_file", ["b.ts"]),
+    ]);
+    const entry = useFeedStore.getState().entries[0];
+    expect(entry?.kind).toBe("tools");
+    if (entry?.kind !== "tools") return;
+    expect(entry.calls.map((c) => c.paths)).toEqual([["a.ts"], ["b.ts"]]);
+  });
+
+  it("drops the oldest calls when a block is full, never the newest", () => {
+    const store = useFeedStore.getState();
+    store.addToolCallsFromEvents(Array.from({ length: 45 }, (_, i) => tool(`t${i}`, [`f${i}.ts`])));
+    store.addToolCallsFromEvents([tool("newest", ["z.ts"])]);
+    const entry = useFeedStore.getState().entries[0];
+    expect(entry?.kind).toBe("tools");
+    if (entry?.kind !== "tools") return;
+    expect(entry.calls).toHaveLength(40);
+    expect(entry.calls[entry.calls.length - 1]?.tool).toBe("newest");
+    expect(entry.calls.some((c) => c.tool === "t0")).toBe(false);
+  });
+
+  it("leaves agent unset when the daemon did not send one", () => {
+    const store = useFeedStore.getState();
+    const event = tool("grep", ["a.ts"]) as AgentEvent & { agent?: unknown };
+    delete event.agent;
+    store.addToolCallsFromEvents([event]);
+    const entry = useFeedStore.getState().entries[0];
+    expect(entry?.kind).toBe("tools");
+    if (entry?.kind !== "tools") return;
+    expect(entry.calls[0]?.agent).toBeUndefined();
+  });
 });
+
+function tool(name: string, paths: string[]): AgentEvent {
+  return {
+    kind: "toolCall",
+    sessionId: "s1",
+    agent: "grok",
+    at: 1,
+    tool: name,
+    summary: null,
+    paths,
+    sidechain: false,
+  };
+}

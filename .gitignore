@@ -1,6 +1,8 @@
 /docs/plans/
 docs/phases/
 /docs/PLAN.md
+# Superseded by src/assets/logos/, which is what the app imports.
+/docs/logos/
 AGENTS.md
 CLAUDE.md
 

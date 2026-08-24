@@ -91,6 +91,8 @@ describe("agentStore", () => {
     const s = useAgentStore.getState().sessions[0];
     expect(s?.toolCalls).toBe(2);
     expect(s?.lastActivity).toBe(1_600);
+    expect(s?.lastTool).toEqual({ name: "Read", paths: [], at: 1_600 });
+    expect(s?.recentTools).toEqual(["Read", "Edit"]);
   });
 
   it("inserts a session on toolCall for an unknown id", () => {
@@ -391,6 +393,78 @@ describe("agentStore", () => {
     expect(useAgentStore.getState().sessions[0]?.toolCalls).toBe(1);
 
     store.apply([{ kind: "sessionEnded", sessionId: "s1", at: 3_000 }]);
+    expect(useAgentStore.getState().sessions).toHaveLength(0);
+  });
+
+  it("folds snake_case session_id events into a refresh-seeded session", async () => {
+    const { agentSessions } = await import("../lib/tauri");
+    vi.mocked(agentSessions).mockResolvedValueOnce([
+      {
+        id: "s1",
+        agent: "grok",
+        title: "Initialize Project Phase Setup",
+        lastActivity: 1_000,
+        activity: { kind: "idle" },
+      },
+    ]);
+    await useAgentStore.getState().refresh();
+    expect(useAgentStore.getState().sessions).toHaveLength(1);
+
+    useAgentStore.getState().apply([
+      {
+        kind: "activityChanged",
+        agent: "grok",
+        at: 2_000,
+        activity: { kind: "working", detail: "thinking" },
+        session_id: "s1",
+      } as unknown as AgentEvent,
+      {
+        kind: "toolCall",
+        agent: "grok",
+        at: 2_100,
+        tool: "read_file",
+        summary: null,
+        paths: ["a.ts"],
+        sidechain: false,
+        session_id: "s1",
+      } as unknown as AgentEvent,
+    ]);
+
+    const sessions = useAgentStore.getState().sessions;
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]).toMatchObject({
+      id: "s1",
+      agent: "grok",
+      title: "Initialize Project Phase Setup",
+      activity: { kind: "working", detail: "thinking" },
+      toolCalls: 1,
+      filesTouched: 1,
+    });
+  });
+
+  it("uses snake_case session_id when sessionId is absent", () => {
+    useAgentStore.getState().apply([
+      {
+        kind: "sessionStarted",
+        agent: "grok",
+        title: "t",
+        at: 1_000,
+        session_id: "s1",
+      } as unknown as AgentEvent,
+    ]);
+    expect(useAgentStore.getState().sessions).toHaveLength(1);
+    expect(useAgentStore.getState().sessions[0]?.id).toBe("s1");
+  });
+
+  it("ignores an event with no session id", () => {
+    useAgentStore.getState().apply([
+      {
+        kind: "activityChanged",
+        agent: "grok",
+        at: 1,
+        activity: { kind: "idle" },
+      } as unknown as AgentEvent,
+    ]);
     expect(useAgentStore.getState().sessions).toHaveLength(0);
   });
 });

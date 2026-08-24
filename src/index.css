@@ -163,6 +163,49 @@ body {
   animation: tree-row-glow-fade 3s ease-out forwards;
 }
 
+/* Session list: inset bar + low tint, same idea as the tree glow. Colour is
+   activity state, not a decorative fill. */
+.session-row--working {
+  box-shadow: inset 2px 0 0 var(--color-agent-working);
+  background-color: color-mix(in srgb, var(--color-agent-working) 9%, transparent);
+}
+
+.session-row--blocked {
+  box-shadow: inset 2px 0 0 var(--color-agent-blocked);
+  background-color: color-mix(in srgb, var(--color-agent-blocked) 10%, transparent);
+}
+
+.session-activity-pulse {
+  animation: session-activity-pulse 1.8s ease-in-out infinite;
+}
+
+.session-activity-pulse-fast {
+  animation: session-activity-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes session-activity-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-activity-pulse,
+  .session-activity-pulse-fast {
+    animation: none;
+  }
+}
+
+/* Grok asset is a black rounded badge with a white glyph. Invert it on the
+   dark canvas so the square stays visible. Light theme already matches. */
+:root:not([data-theme="light"]) img.agent-mark-grok {
+  filter: invert(1);
+}
+
 /* Section labels: 11px / 700 / uppercase tracking — DESIGN.md heading. */
 .section-label {
   font-size: 11px;

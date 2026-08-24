@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-08-24
+
+The feed now shows the work that leaves no trace on disk, and a session row
+says what the agent is doing right now instead of just "working".
+
+### Added
+
+- **Tool calls in the activity feed.** Reads, searches, directory listings,
+  and shell commands appear as their own rows. Before this, only filesystem
+  changes were shown, so an agent that spent a minute reading and grepping
+  looked idle. Tools that write files are left out — they already appear as
+  create, modify, and delete rows.
+- **Live tool name on each session row.** A working session shows the tool it
+  is running and the file it named, a strip of the tools it used recently, and
+  a tinted, pulsing row. Thinking and streaming still show as phase words,
+  because those are more current than the last tool name.
+- **The collapsed Sessions header summarises the busiest session** — its
+  activity in words, plus one chip for each live session.
+
+### Changed
+
+- **Provider logos replace the letter marks** for agent identity in the feed
+  and in the session list.
+
+### Fixed
+
+- **Agent events carried snake_case field names on the wire.** `rename_all` on
+  a Rust enum renames variants, not the fields of a struct variant, so
+  `session_id` went out unchanged while the UI read `sessionId`. Every agent
+  event therefore looked like a session with no id, and a working "ghost" row
+  appeared next to the real, idle session. Fields are camelCase now, and
+  `session_id` is still accepted so an older daemon keeps working.
+
 ## [0.10.0] - 2026-08-22
 
 The observer can ping you when an agent waits or finishes, git waits out a
