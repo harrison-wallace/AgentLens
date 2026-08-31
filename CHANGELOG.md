@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-08-31
+
+Arch Linux joins Windows and Ubuntu as a supported platform, verified on
+Omarchy rather than assumed.
+
+### Added
+
+- **Arch Linux support.** `packaging/arch/PKGBUILD` builds a real pacman
+  package — binary, desktop entry, icons, licence — and
+  `scripts/update-latest-arch.sh` installs the newest release the way the
+  Ubuntu script does. The PKGBUILD holds no version literal: `pkgver` is read
+  from `package.json`, and a release tarball carries its own packaging, so
+  the packaging cannot drift from the version.
+- **An `arch` CI job.** An `archlinux:latest` container builds the app and
+  parses the PKGBUILD on every pull request. Arch ships much newer glibc, GTK
+  and WebKit than the Ubuntu runners, so this catches breakage the existing
+  matrix cannot see. It skips lint, typecheck and tests, which are platform
+  independent.
+
+### Changed
+
+- **The README documents Arch**: the platforms badge, the `pacman`
+  prerequisites, and an install section. Arch users are steered to the
+  package and away from the AppImage, which does not run there — it bundles
+  Ubuntu's GTK and WebKit, and they fail to initialise against a current Arch
+  desktop.
+- **A fresh screenshot** replaces the v0.5.0 one, showing agent sessions and
+  a remote SSH workspace.
+
+### Fixed
+
+- **`package-lock.json` carried version `0.9.1`** while `package.json` said
+  `0.11.0` — two releases of drift, because the bump flow never touched the
+  lockfile. Both now move together.
+
 ## [0.11.0] - 2026-08-24
 
 The feed now shows the work that leaves no trace on disk, and a session row

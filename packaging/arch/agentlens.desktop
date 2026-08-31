@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=AgentLens
+GenericName=Agent Observer
+Comment=A read-only window into what your coding agent is doing
+Exec=agentlens
+Icon=agentlens
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=agent;observer;git;watcher;
+# Verified on Hyprland: the window class the app reports is `agentlens`.
+StartupWMClass=agentlens

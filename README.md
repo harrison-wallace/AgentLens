@@ -6,26 +6,26 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/harrison-wallace/AgentLens/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/harrison-wallace/AgentLens/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/actions/workflow/status/harrison-wallace/AgentLens/release.yml?style=flat-square&label=release)](https://github.com/harrison-wallace/AgentLens/actions/workflows/release.yml)
-[![Version](https://img.shields.io/badge/version-0.11.0-6366f1?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.12.0-6366f1?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app)
 [![Rust](https://img.shields.io/badge/Rust-stable-CE422B?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=white)](https://react.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Ubuntu-6b7280?style=flat-square)](#install)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Ubuntu%20%7C%20Arch-6b7280?style=flat-square)](#install)
 
 A lightweight, open-source observer for agentic coding. Not an IDE — a
 read-only window into what your terminal coding agent (Claude Code, Grok, …)
 is doing to a directory: live file tree, change feed, git status, read-only
-previews. Runs on Windows and Ubuntu.
+previews. Runs on Windows, Ubuntu and Arch.
 
-**Status:** v0.11.0 — the MVP feature set is complete: agent attribution (the
+**Status:** v0.12.0 — the MVP feature set is complete: agent attribution (the
 thing AgentLens exists for), plus remote workspaces over WSL and SSH with no
 manual setup on the remote machine. Still pre-alpha: acceptance testing on
 Windows and Ubuntu is outstanding.
 
-![AgentLens v0.5.0 — file tree, preview tabs, activity feed, and status bar](docs/images/v0-5-0.png)
+![AgentLens v0.11.0 — file tree, markdown preview, live agent sessions, and the activity feed, observing a remote workspace over SSH](docs/images/v0-11-0.png)
 
 ## What works today
 
@@ -147,6 +147,19 @@ Download the installer for your platform from
 Windows installers are unsigned, so SmartScreen will warn before you can run
 them — this is expected until code signing lands.
 
+**Arch** has no prebuilt package, and the released AppImage does **not** work
+there: it bundles Ubuntu's GTK and WebKit, which fail to initialise against a
+current Arch desktop. Build a real package instead — it takes a few minutes,
+and pacman then owns the files:
+
+```sh
+scripts/update-latest-arch.sh                 # newest release
+scripts/update-latest-arch.sh --tag v0.11.0   # a specific one
+```
+
+From a checkout, `cd packaging/arch && makepkg -si` packages your working
+tree instead.
+
 To observe a WSL distro or an SSH host, just open a workspace there — the app
 puts the observer on that machine itself. [docs/REMOTE.md](docs/REMOTE.md)
 covers how, and how to place it by hand if you would rather.
@@ -160,6 +173,12 @@ Prerequisites:
 - On Ubuntu, the Tauri v2 system packages: `libwebkit2gtk-4.1-dev
 libayatana-appindicator3-dev librsvg2-dev patchelf build-essential curl wget
 file libxdo-dev libssl-dev`
+- On Arch, `base-devel git curl webkit2gtk-4.1 gtk3 libsoup3 openssl pkgconf
+nodejs npm rustup xdotool`, plus `libayatana-appindicator` for the tray.
+  Prefer `rustup` over the `rust` package: only rustup reads
+  `rust-toolchain.toml`. If the window comes up blank under Wayland, set
+  `WEBKIT_DISABLE_DMABUF_RENDERER=1` — Omarchy on Intel graphics did not need
+  it, but other drivers may.
 
 ```sh
 npm install

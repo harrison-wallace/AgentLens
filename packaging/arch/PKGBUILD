@@ -1,0 +1,60 @@
+# Maintainer: Harrison Wallace <https://github.com/harrison-wallace>
+#
+# Packages the checkout this file ships inside. There is deliberately no
+# version literal and no source tarball here:
+#
+#   * `pkgver` is read from package.json, so this file cannot drift from the
+#     four places AGENTS.md already keeps in sync. Nothing to update at
+#     release time.
+#   * A release install works because the release tarball *contains* this
+#     directory. `scripts/update-latest-arch.sh` downloads the tag, unpacks
+#     it, and runs this PKGBUILD from inside it. The version it reports is
+#     then the version it is built from, by construction.
+#
+# `makepkg -si` here packages your working tree, which is what a developer
+# testing a change wants. Use the script for a release.
+
+pkgname=agentlens
+pkgver=$(grep -m1 '"version"' "$startdir/../../package.json" | cut -d'"' -f4)
+pkgrel=1
+pkgdesc='Lightweight open-source observer for agentic coding'
+arch=('x86_64')
+url='https://github.com/harrison-wallace/AgentLens'
+license=('MIT')
+# What the built binary actually links, confirmed with `ldd` on Arch.
+# webkit2gtk-4.1 pulls in libjavascriptcoregtk-4.1 itself.
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'openssl' 'hicolor-icon-theme')
+# The tray is opened with dlopen, so it is a runtime option, not a link-time
+# dependency. Without it the app runs and the tray is silently absent.
+optdepends=('libayatana-appindicator: system tray icon and tooltip')
+# `rustup` satisfies `rust`. xdotool mirrors the libxdo-dev prerequisite the
+# Ubuntu build documents; the binary does not link it, so it may be droppable.
+makedepends=('rust' 'nodejs' 'npm' 'pkgconf' 'xdotool')
+
+# Arch's makepkg turns LTO on for every package. That breaks any Rust crate
+# with a C component built through `cc`: `ring`'s object files come out with
+# LTO bitcode that rust-lld cannot resolve, and the link fails with dozens of
+# `undefined symbol: ring_core_*`. Observed on Omarchy, 2026-08-31.
+# `!debug` because makepkg otherwise emits a separate -debug package whose
+# source paths point into a build tree that does not exist after the fact.
+options=('!lto' '!debug')
+
+build() {
+  cd "$startdir/../.."
+  npm ci
+  # --no-bundle: pacman does the packaging, so the deb and AppImage bundlers
+  # are dead weight here. This also removes the need for patchelf.
+  npm run tauri build -- --no-bundle
+}
+
+package() {
+  local root="$startdir/../.."
+  install -Dm755 "$root/target/release/agentlens" "$pkgdir/usr/bin/agentlens"
+  install -Dm644 "$root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$root/src-tauri/icons/32x32.png" \
+    "$pkgdir/usr/share/icons/hicolor/32x32/apps/agentlens.png"
+  install -Dm644 "$root/src-tauri/icons/128x128.png" \
+    "$pkgdir/usr/share/icons/hicolor/128x128/apps/agentlens.png"
+  install -Dm644 "$startdir/agentlens.desktop" \
+    "$pkgdir/usr/share/applications/agentlens.desktop"
+}

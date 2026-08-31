@@ -67,6 +67,43 @@ jobs:
       - name: tauri build (debug, no bundle)
         run: npm run tauri build -- --debug --no-bundle
 
+  # Arch ships much newer glibc, GTK and WebKit than the Ubuntu runners, and
+  # Omarchy is a supported target. This job exists to catch breakage that only
+  # shows up there. It deliberately does not repeat the lint, typecheck and
+  # test steps above — those are platform independent and already covered.
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      # `base-devel` brings makepkg and a compiler; the rest is the documented
+      # prerequisite list from the README.
+      - name: Install system dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git curl nodejs npm rustup \
+            webkit2gtk-4.1 gtk3 libsoup3 openssl pkgconf xdotool
+
+      # rust-toolchain.toml pins the channel, but a CI container starts with no
+      # default at all, and rustup only resolves the file inside the repo.
+      - name: Set up Rust
+        run: rustup default stable
+
+      - uses: actions/checkout@v4
+
+      - run: npm ci
+
+      - name: tauri build (debug, no bundle)
+        run: npm run tauri build -- --debug --no-bundle
+
+      # makepkg refuses to run as root, and a container is root by default.
+      # --printsrcinfo parses the PKGBUILD and resolves pkgver from
+      # package.json without building, so this is cheap and still catches a
+      # broken or drifted packaging file.
+      - name: Validate the PKGBUILD
+        run: |
+          useradd -m builder
+          chown -R builder .
+          su builder -c 'cd packaging/arch && makepkg --printsrcinfo'
+
   # Built here rather than inside the distro below: a Rust build over WSL 1's
   # Windows-filesystem bridge takes an order of magnitude longer, and this
   # runner is pinned to the same Ubuntu the distro is, so the binary links
