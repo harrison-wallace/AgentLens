@@ -17,31 +17,24 @@ permissions:
 # so every cargo command below runs from there — the app crate alone would
 # skip `core`, where nearly all the logic lives.
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  # Platform-independent frontend and formatting gates run once on Ubuntu so
+  # formatting/lint/type/unit failures surface in under a minute without
+  # repeating the work on Windows.
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Install Linux system dependencies
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf build-essential curl wget file libxdo-dev libssl-dev
-
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
           cache: npm
 
+      # Tracks the `stable` channel pinned by rust-toolchain.toml.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
+          components: rustfmt
 
       - run: npm ci
 
@@ -49,10 +42,43 @@ jobs:
 
       - run: npm run typecheck
 
+      - run: npm run format:check
+
       - run: npm test
 
       - name: cargo fmt --check
         run: cargo fmt --all --check
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Linux system dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf build-essential curl wget file libxdo-dev libssl-dev
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: "${{ matrix.os }}-debug"
+
+      - run: npm ci
 
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -74,6 +100,7 @@ jobs:
   arch:
     runs-on: ubuntu-latest
     container: archlinux:latest
+    timeout-minutes: 20
     steps:
       # `base-devel` brings makepkg and a compiler; the rest is the documented
       # prerequisite list from the README.
@@ -87,7 +114,17 @@ jobs:
       - name: Set up Rust
         run: rustup default stable
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm
+          key: arch-npm-${{ hashFiles('package-lock.json') }}
+          restore-keys: arch-npm-
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: arch
 
       - run: npm ci
 
@@ -97,11 +134,12 @@ jobs:
       # makepkg refuses to run as root, and a container is root by default.
       # --printsrcinfo parses the PKGBUILD and resolves pkgver from
       # package.json without building, so this is cheap and still catches a
-      # broken or drifted packaging file.
+      # broken or drifted packaging file. Only packaging/arch needs builder
+      # ownership so we avoid traversing target/ and node_modules/.
       - name: Validate the PKGBUILD
         run: |
           useradd -m builder
-          chown -R builder .
+          chown -R builder packaging/arch
           su builder -c 'cd packaging/arch && makepkg --printsrcinfo'
 
   # Built here rather than inside the distro below: a Rust build over WSL 1's
@@ -110,19 +148,21 @@ jobs:
   # against a glibc it will actually find.
   daemon-linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - run: cargo build --release -p agentlens-daemon
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: agentlens-daemon-linux-x86_64
           path: target/release/agentlens-daemon
+          retention-days: 1
           if-no-files-found: error
 
   # The remote path can only be proven by actually crossing a boundary: a
@@ -132,11 +172,12 @@ jobs:
   wsl-smoke:
     runs-on: windows-latest
     needs: daemon-linux
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up WSL
-        uses: Vampire/setup-wsl@v3
+        uses: Vampire/setup-wsl@6c400b755bcd0583e60c2e7aa0cdc61794355c9b # v3
         with:
           distribution: Ubuntu-24.04
           # WSL 1: standard GitHub Windows runners have no nested
@@ -145,7 +186,7 @@ jobs:
           wsl-version: 1
           set-as-default: "false"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: agentlens-daemon-linux-x86_64
           path: daemon-bin
@@ -160,7 +201,12 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: "windows-latest-debug"
+          # Read-only so wsl-smoke never races build (windows-latest) to write
+          # a partial cache entry under the shared key.
+          save-if: "false"
 
       - name: End-to-end over wsl.exe
         env:

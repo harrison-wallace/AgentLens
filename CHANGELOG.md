@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-07
+
+Fixes the Windows Antigravity database replacement test and hardens the GitHub
+Actions CI and release pipelines.
+
+### Changed
+
+- **Faster, stricter CI (`ci.yml`).** Split platform-independent checks
+  (`lint`, `typecheck`, `format:check`, `npm test`, `cargo fmt`) into a single
+  Ubuntu `checks` job so Windows no longer repeats them. Added Rust and npm
+  caching to `arch`, shared the Windows debug Rust cache read-only with
+  `wsl-smoke`, set `timeout-minutes` on every job, lowered temporary artifact
+  retention to 1 day, and pinned versioned actions to commit SHAs.
+- **Safer releases (`release.yml`).** Added a Linux + Windows `verify` test
+  gate before `create-release`, extracted release notes from `CHANGELOG.md`,
+  fixed `workflow_dispatch` with a required `tag` input and `v*` validation,
+  narrowed default permissions to `contents: read`, added a non-cancelling
+  concurrency group, and pinned versioned actions to commit SHAs.
+
+### Fixed
+
+- **Windows SQLite test failure.** Gated the Unix-only unlink-while-open check
+  in `agents::agy::tests::db_connection_is_reused_and_recovers_when_database_is_replaced`
+  behind `#[cfg(unix)]` so Windows CI no longer fails with OS error 32
+  (`ERROR_SHARING_VIOLATION`).
+
 ## [0.13.1] - 2026-12-07
 
 Backend polling, directory scanning, and UI rendering now skip redundant work

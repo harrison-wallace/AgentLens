@@ -1153,25 +1153,30 @@ mod tests {
         assert_eq!(third[0].id, "s-reopened");
         assert!(provider.db_conns.contains_key(root));
 
-        // Replace directly with another valid DB without an intermediate corrupt read.
-        std::fs::remove_file(&db_path).unwrap();
-        let conn3 = create_summaries_db(root);
-        insert_summary(
-            &conn3,
-            "s-replaced",
-            "Replaced",
-            r#"["file:///work/demo"]"#,
-            "CASCADE_RUN_STATUS_IDLE",
-            0,
-            0,
-            "2026-12-07 09:32:00.000+00:00",
-            "",
-            0,
-        );
-        drop(conn3);
+        // Unix allows unlinking an open SQLite file and recreating it at the
+        // same path (`db_inodes` detects the inode change). Windows forbids
+        // removing a file while SQLite holds a handle without FILE_SHARE_DELETE.
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&db_path).unwrap();
+            let conn3 = create_summaries_db(root);
+            insert_summary(
+                &conn3,
+                "s-replaced",
+                "Replaced",
+                r#"["file:///work/demo"]"#,
+                "CASCADE_RUN_STATUS_IDLE",
+                0,
+                0,
+                "2026-12-07 09:32:00.000+00:00",
+                "",
+                0,
+            );
+            drop(conn3);
 
-        let fourth = provider.discover(workspace(), &roots);
-        assert_eq!(fourth.len(), 1);
-        assert_eq!(fourth[0].id, "s-replaced");
+            let fourth = provider.discover(workspace(), &roots);
+            assert_eq!(fourth.len(), 1);
+            assert_eq!(fourth[0].id, "s-replaced");
+        }
     }
 }
