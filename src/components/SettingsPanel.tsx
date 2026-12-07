@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { agentLabel } from "../lib/agent";
 import { DEFAULT_FEED_MAX_ENTRIES, MAX_FEED_MAX_ENTRIES, MIN_FEED_MAX_ENTRIES } from "../lib/feed";
 import {
   DEFAULT_PREVIEW_FONT_SIZE,
@@ -9,7 +10,6 @@ import {
 } from "../stores/appearanceStore";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useSettingsStore } from "../stores/settingsStore";
-import type { AgentKind } from "../lib/protocol";
 
 /** Turn a textarea's free text into the list the backend stores. */
 function toLines(text: string): string[] {
@@ -154,11 +154,6 @@ export default function SettingsPanel() {
   );
 }
 
-const AGENT_LABEL: Record<AgentKind, string> = {
-  claudeCode: "Claude Code",
-  grok: "Grok",
-};
-
 /**
  * Where agent sessions are looked for, and the escape hatch for adding more.
  *
@@ -195,7 +190,7 @@ function AgentRoots() {
               {root.path}
             </span>
             {root.agent ? (
-              <span className="shrink-0 text-text-muted">{AGENT_LABEL[root.agent]}</span>
+              <span className="shrink-0 text-text-muted">{agentLabel(root.agent)}</span>
             ) : (
               // A path the user typed that nothing recognises is exactly why
               // they'd see no sessions, so it says so instead of vanishing.

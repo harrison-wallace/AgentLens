@@ -6,7 +6,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/harrison-wallace/AgentLens/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/harrison-wallace/AgentLens/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/actions/workflow/status/harrison-wallace/AgentLens/release.yml?style=flat-square&label=release)](https://github.com/harrison-wallace/AgentLens/actions/workflows/release.yml)
-[![Version](https://img.shields.io/badge/version-0.12.0-6366f1?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.13.0-6366f1?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app)
@@ -16,11 +16,11 @@
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Ubuntu%20%7C%20Arch-6b7280?style=flat-square)](#install)
 
 A lightweight, open-source observer for agentic coding. Not an IDE — a
-read-only window into what your terminal coding agent (Claude Code, Grok, …)
+read-only window into what your terminal coding agent (Claude Code, Grok, Antigravity, …)
 is doing to a directory: live file tree, change feed, git status, read-only
 previews. Runs on Windows, Ubuntu and Arch.
 
-**Status:** v0.12.0 — the MVP feature set is complete: agent attribution (the
+**Status:** v0.13.0 — the MVP feature set is complete: agent attribution (the
 thing AgentLens exists for), plus remote workspaces over WSL and SSH with no
 manual setup on the remote machine. Still pre-alpha: acceptance testing on
 Windows and Ubuntu is outstanding.
@@ -29,7 +29,7 @@ Windows and Ubuntu is outstanding.
 
 ## What works today
 
-- **Agent attribution** — changes made by Claude Code or Grok are labelled
+- **Agent attribution** — changes made by Claude Code, Grok, or Antigravity are labelled
   with the tool call that made them and why, while your own edits stay
   visibly unattributed. Delegated subagent work is marked `sub`. A live
   indicator in the header shows what each session is doing right now —

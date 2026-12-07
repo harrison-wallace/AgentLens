@@ -33,7 +33,7 @@ Three invariants the transport depends on:
 
 Field names are camelCase throughout, with one exception: fields _inside_ a
 command object are snake_case, so the handshake is
-`{"cmd":"hello","protocol_version":1}`. `protocolVersion` is accepted as an
+`{"cmd":"hello","protocol_version":2}`. `protocolVersion` is accepted as an
 alias, so a future version can unify the two spellings without breaking
 daemons already in the field.
 

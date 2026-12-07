@@ -27,7 +27,7 @@ const OUTER_RING: readonly number[] = [0, 1, 2, 3, 4, 9, 14, 19, 24, 23, 22, 21,
 
 const OUTER_INDEX: ReadonlyMap<number, number> = new Map(OUTER_RING.map((cell, i) => [cell, i]));
 
-export type DotMatrixVariant = "ripple" | "snake";
+export type DotMatrixVariant = "ripple" | "snake" | "rise";
 
 export interface DotMatrixProps {
   variant: DotMatrixVariant;
@@ -108,6 +108,11 @@ export default function DotMatrix({
           if (variant === "ripple") {
             const ring = RING[i] ?? 0;
             const delay = Math.round((ring / ringCount) * durationMs);
+            style.animationDelay = `${delay}ms`;
+          } else if (variant === "rise") {
+            // Upward wave: bottom row lights first, top row last.
+            const step = 4 - Math.floor(i / 5);
+            const delay = Math.round((step / 5) * durationMs);
             style.animationDelay = `${delay}ms`;
           } else {
             const pos = OUTER_INDEX.get(i);

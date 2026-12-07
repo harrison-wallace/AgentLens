@@ -3,6 +3,9 @@ import {
   activityColor,
   activityIsLive,
   activityTextClass,
+  agentLabel,
+  agentMark,
+  agentTextClass,
   displayToolName,
   sessionChipTitle,
 } from "./agent";
@@ -44,5 +47,18 @@ describe("activity helpers", () => {
         activity: { kind: "working", detail: "thinking" },
       }),
     ).toBe("Grok · Fix feed · thinking");
+  });
+
+  it("maps Antigravity label, mark, text class, and chip title", () => {
+    expect(agentLabel("antigravity")).toBe("Antigravity");
+    expect(agentMark("antigravity")).toBe("A");
+    expect(agentTextClass("antigravity")).toBe("text-agent-antigravity");
+    expect(
+      sessionChipTitle({
+        agent: "antigravity",
+        title: "Add support",
+        activity: { kind: "working", detail: null },
+      }),
+    ).toBe("Antigravity · Add support");
   });
 });

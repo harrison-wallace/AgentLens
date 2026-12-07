@@ -32,7 +32,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::{has_json_children, is_within_workspace, read_tail, AgentProvider, ParseStats};
+use super::{
+    has_json_children, is_within_workspace, percent_decode, read_tail, AgentProvider, ParseStats,
+};
 use crate::paths::to_workspace_relative;
 use crate::protocol::{AgentActivity, AgentEvent, AgentKind, SessionRef};
 
@@ -104,38 +106,6 @@ pub struct Grok {
 impl Grok {
     pub fn new() -> Self {
         Self::default()
-    }
-}
-
-/// Decode a percent-encoded path component. Only `%XX` hex escapes are
-/// handled — enough for Grok's encoded cwd, without a URL-encoding crate.
-///
-/// Invalid escapes (truncated, non-hex) are left as literal text so a
-/// corrupted directory name degrades to a non-match rather than an error.
-pub(crate) fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (from_hex(bytes[i + 1]), from_hex(bytes[i + 2])) {
-                out.push((hi << 4) | lo);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn from_hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
     }
 }
 

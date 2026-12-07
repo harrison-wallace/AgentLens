@@ -13,6 +13,7 @@
 //! read anything, because that is the normal case for anyone not running the
 //! agent it knows about.
 
+pub mod agy;
 pub mod claude;
 pub mod grok;
 
@@ -60,6 +61,7 @@ pub fn providers() -> Vec<Box<dyn AgentProvider>> {
     vec![
         Box::new(claude::ClaudeCode::new()),
         Box::new(grok::Grok::new()),
+        Box::new(agy::Antigravity::new()),
     ]
 }
 
@@ -201,7 +203,7 @@ fn empty_roots_note() -> String {
                 .into()
         }
         Some(home) => format!(
-            "Looked in {} for Claude Code and Grok session folders. None were found. Add a path below if yours lives somewhere else.",
+            "Looked in {} for Claude Code, Grok, and Antigravity session folders. None were found. Add a path below if yours lives somewhere else.",
             crate::paths::normalize_absolute(&home)
         ),
     }
@@ -253,16 +255,20 @@ pub struct ParseStats {
     pub skipped: u64,
 }
 
-/// Parse an RFC 3339 UTC timestamp (`2026-08-01T12:43:16.069Z`) to Unix epoch
-/// milliseconds, the unit every other time in the protocol uses.
+/// Parse an RFC 3339 or SQLite timestamp (`2026-08-01T12:43:16.069Z`,
+/// `2026-12-07 09:30:43.093071273+00:00`, or with a `±HH:MM` offset) to Unix
+/// epoch milliseconds, the unit every other time in the protocol uses.
 ///
-/// Hand-rolled rather than pulling in a date crate: transcripts carry exactly
-/// this one shape, and correlation needs nothing else from a calendar. Returns
-/// `None` on anything it doesn't recognise, so a record with a broken
-/// timestamp is skipped rather than landing at the epoch and sorting first.
+/// Hand-rolled rather than pulling in a date crate: transcripts and session
+/// summaries carry these shapes, and correlation needs nothing else from a
+/// calendar. Returns `None` on anything it doesn't recognise, so a record with
+/// a broken timestamp is skipped rather than landing at the epoch and sorting
+/// first.
 pub fn epoch_millis(iso: &str) -> Option<i64> {
-    let (date, rest) = iso.split_once('T')?;
-    let time = rest.trim_end_matches('Z');
+    let trimmed = iso.trim();
+    let sep = trimmed.find(['T', ' '])?;
+    let date = &trimmed[..sep];
+    let rest = &trimmed[sep + 1..];
 
     let mut date_parts = date.split('-');
     let year: i64 = date_parts.next()?.parse().ok()?;
@@ -272,6 +278,23 @@ pub fn epoch_millis(iso: &str) -> Option<i64> {
         return None;
     }
 
+    // Optional timezone suffix: `Z`, `+HH:MM`, or `-HH:MM`.
+    let (time, offset_secs) = if let Some(t) = rest.strip_suffix('Z') {
+        (t, 0_i64)
+    } else if let Some(idx) = rest.rfind(['+', '-']) {
+        let sign = if rest.as_bytes()[idx] == b'+' { 1 } else { -1 };
+        let tz = &rest[idx + 1..];
+        let (tz_h, tz_m) = tz.split_once(':')?;
+        let h: i64 = tz_h.parse().ok()?;
+        let m: i64 = tz_m.parse().ok()?;
+        if !(0..=23).contains(&h) || !(0..=59).contains(&m) {
+            return None;
+        }
+        (&rest[..idx], sign * (h * 3_600 + m * 60))
+    } else {
+        (rest, 0_i64)
+    };
+
     let (clock, fraction) = match time.split_once('.') {
         Some((clock, frac)) => (clock, frac),
         None => (time, "0"),
@@ -280,7 +303,11 @@ pub fn epoch_millis(iso: &str) -> Option<i64> {
     let hour: i64 = clock_parts.next()?.parse().ok()?;
     let minute: i64 = clock_parts.next()?.parse().ok()?;
     let second: i64 = clock_parts.next()?.parse().ok()?;
-    if clock_parts.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+    if clock_parts.next().is_some()
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
         return None;
     }
 
@@ -292,7 +319,8 @@ pub fn epoch_millis(iso: &str) -> Option<i64> {
     let millis: i64 = format!("{digits:0<3}")[..3].parse().ok()?;
 
     let days = days_from_civil(year, month, day);
-    Some(((days * 86_400 + hour * 3_600 + minute * 60 + second) * 1_000) + millis)
+    let utc_secs = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_secs;
+    Some((utc_secs * 1_000) + millis)
 }
 
 /// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
@@ -304,6 +332,38 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
+}
+
+/// Decode percent-encoded `%XX` escapes without pulling in a URL crate.
+///
+/// Shared by Grok (encoded cwd directories) and Antigravity (`file://`
+/// workspace URIs). Invalid escapes stay literal so corrupted input degrades
+/// to a non-match rather than an error.
+pub(crate) fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (from_hex(bytes[i + 1]), from_hex(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn from_hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -445,6 +505,10 @@ mod tests {
         std::fs::create_dir_all(claude.join("sessions")).unwrap();
         std::fs::write(claude.join("sessions").join("4242.json"), "{}").unwrap();
 
+        let agy = dir.path().join("antigravity-cli");
+        std::fs::create_dir_all(agy.join("brain")).unwrap();
+        std::fs::create_dir_all(agy.join("presence")).unwrap();
+
         let claimants = |root: &Path| -> Vec<AgentKind> {
             providers()
                 .iter()
@@ -454,6 +518,7 @@ mod tests {
         };
         assert_eq!(claimants(&grok), vec![AgentKind::Grok]);
         assert_eq!(claimants(&claude), vec![AgentKind::ClaudeCode]);
+        assert_eq!(claimants(&agy), vec![AgentKind::Antigravity]);
     }
 
     #[test]
@@ -469,6 +534,19 @@ mod tests {
         assert_eq!(
             epoch_millis("2026-08-01T12:43:16Z"),
             Some(1_785_588_196_000)
+        );
+        // SQLite space separator, nanoseconds, and explicit timezone offsets.
+        assert_eq!(
+            epoch_millis("2026-08-01 12:43:16.069123456+00:00"),
+            Some(1_785_588_196_069)
+        );
+        assert_eq!(
+            epoch_millis("2026-08-01 14:43:16.069+02:00"),
+            Some(1_785_588_196_069)
+        );
+        assert_eq!(
+            epoch_millis("2026-08-01 07:43:16.069-05:00"),
+            Some(1_785_588_196_069)
         );
     }
 
@@ -503,6 +581,8 @@ mod tests {
             "not-a-date",
             "2026-13-01T00:00:00.000Z",
             "2026-08-01T25:00:00.000Z",
+            "2026-08-01T-1:00:00Z",
+            "2026-08-01T00:-1:00Z",
         ] {
             assert_eq!(epoch_millis(bad), None, "{bad} should not parse");
         }

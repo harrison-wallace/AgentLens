@@ -6,6 +6,8 @@ export function agentLabel(agent: AgentKind): string {
       return "Claude Code";
     case "grok":
       return "Grok";
+    case "antigravity":
+      return "Antigravity";
   }
 }
 
@@ -15,12 +17,21 @@ export function agentMark(agent: AgentKind): string {
       return "C";
     case "grok":
       return "G";
+    case "antigravity":
+      return "A";
   }
 }
 
 /** Identity colour — not activity state. */
 export function agentTextClass(agent: AgentKind): string {
-  return agent === "grok" ? "text-agent-grok" : "text-agent-claude";
+  switch (agent) {
+    case "claudeCode":
+      return "text-agent-claude";
+    case "grok":
+      return "text-agent-grok";
+    case "antigravity":
+      return "text-agent-antigravity";
+  }
 }
 
 /** CSS colour token for activity state. Header chips and the session list share this. */

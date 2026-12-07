@@ -18,7 +18,7 @@ use serde_json::Value;
 /// this number, and `Hello` is what makes the mismatch a clear error instead
 /// of a puzzling one. Every type in this file carries `#[serde(default)]` or
 /// an `Option` where a future version might not send it, for the same reason.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Feature names this backend reports in [`Hello::capabilities`].
 ///
@@ -443,6 +443,7 @@ pub struct UpdateCheck {
 pub enum AgentKind {
     ClaudeCode,
     Grok,
+    Antigravity,
 }
 
 /// What an agent is doing right now, normalized across providers.
@@ -898,6 +899,9 @@ mod tests {
         assert_eq!(json["sessionId"], "s1");
         assert!(json.get("session_id").is_none(), "{json}");
         assert_eq!(json["agent"], "grok");
+
+        let agy = serde_json::to_value(AgentKind::Antigravity).unwrap();
+        assert_eq!(agy, "antigravity");
     }
 
     #[test]

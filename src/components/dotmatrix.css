@@ -37,7 +37,8 @@
   animation-fill-mode: both;
 }
 
-.dot-matrix--ripple.dot-matrix--animated .dot-matrix__dot {
+.dot-matrix--ripple.dot-matrix--animated .dot-matrix__dot,
+.dot-matrix--rise.dot-matrix--animated .dot-matrix__dot {
   animation-name: dm-ripple;
 }
 

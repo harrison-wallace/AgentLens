@@ -21,6 +21,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::agents::agy::Antigravity;
 use crate::agents::claude::ClaudeCode;
 use crate::agents::grok::Grok;
 use crate::agents::{self, AgentProvider};
@@ -50,6 +51,7 @@ const AGENT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 struct AgentState {
     claude: ClaudeCode,
     grok: Grok,
+    agy: Antigravity,
 }
 
 impl AgentState {
@@ -57,12 +59,14 @@ impl AgentState {
         AgentState {
             claude: ClaudeCode::new(),
             grok: Grok::new(),
+            agy: Antigravity::new(),
         }
     }
 
     fn discover(&self, workspace: &Path, roots: &[PathBuf]) -> Vec<SessionRef> {
         let mut sessions = self.claude.discover(workspace, roots);
         sessions.extend(self.grok.discover(workspace, roots));
+        sessions.extend(self.agy.discover(workspace, roots));
         sessions.sort_by_key(|session| -session.last_activity);
         sessions
     }
@@ -81,6 +85,10 @@ impl AgentState {
             AgentKind::Grok => {
                 let events = self.grok.poll(workspace, session, roots);
                 (events, self.grok.stats.records, self.grok.stats.skipped)
+            }
+            AgentKind::Antigravity => {
+                let events = self.agy.poll(workspace, session, roots);
+                (events, self.agy.stats.records, self.agy.stats.skipped)
             }
         }
     }

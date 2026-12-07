@@ -54,6 +54,7 @@
   /* Agent identity — distinct from activity-state colours above */
   --color-agent-claude: #c17f59;
   --color-agent-grok: #7c8cff;
+  --color-agent-antigravity: #38bdf8;
 
   /* Typography */
   --font-mono:
@@ -107,6 +108,7 @@
 
   --color-agent-claude: #a65b38;
   --color-agent-grok: #3d4fd0;
+  --color-agent-antigravity: #0284c7;
 }
 
 /* Preview body text. A variable rather than a token because it is a user

@@ -287,7 +287,7 @@ export interface UpdateCheck {
 }
 
 /** Which coding agent a session belongs to. */
-export type AgentKind = "claudeCode" | "grok";
+export type AgentKind = "claudeCode" | "grok" | "antigravity";
 
 /**
  * What an agent is doing right now, normalized across providers.

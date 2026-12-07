@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-07
+
+Antigravity CLI (`agy`) joins Claude Code and Grok as a supported agent
+provider.
+
+### Added
+
+- **Antigravity CLI provider.** AgentLens detects `~/.gemini/antigravity-cli`,
+  reads `conversation_summaries.db` read-only via bundled `rusqlite`, probes
+  `presence/<id>.lock` with a non-blocking shared lock for liveness, and tails
+  `brain/<id>/.system_generated/logs/transcript.jsonl`. File edits,
+  `run_command` shell calls, user prompts, and subagent (`sidechain`) work
+  appear in the activity feed and session panel.
+- **Antigravity UI identity.** Sessions and feed rows show the Antigravity
+  label, cyan colour token, icon, and rising dot-matrix animation.
+
+### Changed
+
+- **Protocol version bumped from `1` to `2` (`PROTOCOL_VERSION`).** Adding
+  `AgentKind::Antigravity` changes the shared wire enum. Users with remote WSL
+  or SSH workspaces must reinstall `agentlens-daemon` on each remote host.
+- **Shared timestamp and path helpers.** `epoch_millis` now accepts space
+  separators and `±HH:MM` timezone offsets, and `percent_decode` is shared
+  between the Grok and Antigravity providers.
+
 ## [0.12.0] - 2026-08-31
 
 Arch Linux joins Windows and Ubuntu as a supported platform, verified on

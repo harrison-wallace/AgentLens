@@ -12,7 +12,7 @@
 //! 2. A tool call with explicit paths claims matching fs events within
 //!    ±[`WINDOW_MS`] of the call. The window is symmetric because the
 //!    transcript write can lag *or lead* the actual filesystem write.
-//! 3. Shell tools (`Bash`, `run_terminal_command`) carry no paths. They claim
+//! 3. Shell tools (`Bash`, `run_terminal_command`, `run_command`) carry no paths. They claim
 //!    otherwise-unclaimed events in their window as lower-confidence
 //!    "via command", capped at [`COMMAND_PATH_CAP`] so a `cargo build` does
 //!    not attribute hundreds of files.
@@ -41,7 +41,7 @@ const COMMAND_PATH_CAP: usize = 20;
 /// Tool names that name a command, not a path. They participate in
 /// via-command claiming only — never as explicit path matches.
 fn is_command_tool(tool: &str) -> bool {
-    tool == "Bash" || tool == "run_terminal_command"
+    matches!(tool, "Bash" | "run_terminal_command" | "run_command")
 }
 
 /// A recently-seen tool call waiting to claim fs events.
@@ -54,7 +54,7 @@ struct PendingCall {
     summary: Option<String>,
     /// Workspace-relative paths the tool named. Empty for shell tools.
     paths: HashSet<String>,
-    /// True for `Bash` / `run_terminal_command`.
+    /// True for `Bash` / `run_terminal_command` / `run_command`.
     via_command: bool,
     /// How many via-command claims this call has already taken — enforces
     /// [`COMMAND_PATH_CAP`].
@@ -607,5 +607,25 @@ mod tests {
         let attr = out[0].attribution.as_ref().expect("claimed");
         assert!(attr.sidechain);
         assert_eq!(attr.tool, "Edit");
+    }
+
+    #[test]
+    fn antigravity_run_command_claims_events_via_command() {
+        let c = correlator();
+        c.observe_tool_call(
+            "agy-1",
+            AgentKind::Antigravity,
+            10_000,
+            "run_command",
+            Some("Format code"),
+            &[],
+            false,
+        );
+        let out = c.attribute(&[fs("src/lib.rs", 10_500)]);
+        let attr = out[0].attribution.as_ref().expect("claimed");
+        assert_eq!(attr.agent, AgentKind::Antigravity);
+        assert_eq!(attr.tool, "run_command");
+        assert_eq!(attr.summary.as_deref(), Some("Format code"));
+        assert!(attr.via_command);
     }
 }
