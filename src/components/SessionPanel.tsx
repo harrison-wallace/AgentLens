@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { activityIsLive, activityTextClass, agentLabel, displayToolName } from "../lib/agent";
 import AgentMark from "./AgentMark";
 import { splitPath } from "../lib/feed";
@@ -138,21 +138,22 @@ function SessionRow({ session, now }: { session: AgentSession; now: number }) {
  * Renders nothing when no session is live, so the common idle case costs
  * no DOM and no timers.
  */
-export default function SessionPanel() {
+const SessionPanel = memo(function SessionPanel() {
   const sessions = useAgentStore((s) => s.sessions);
-  const live = selectLiveSessions(sessions);
+  const live = useMemo(() => selectLiveSessions(sessions), [sessions]);
   const collapsed = useLayoutStore((s) => s.sessionsCollapsed);
   const toggle = useLayoutStore((s) => s.toggleSessions);
   const [now, setNow] = useState(() => Date.now());
-  const lead = hottest(live);
+  const lead = useMemo(() => hottest(live), [live]);
+  const hasLive = live.length > 0;
 
   useEffect(() => {
-    if (live.length === 0) return;
+    if (!hasLive) return;
     const id = setInterval(() => setNow(Date.now()), TICK_INTERVAL_MS);
     return () => clearInterval(id);
-  }, [live.length]);
+  }, [hasLive]);
 
-  if (live.length === 0) return null;
+  if (!hasLive) return null;
 
   const busyClass = lead ? activityTextClass(lead.activity) : "text-text-muted";
 
@@ -196,4 +197,6 @@ export default function SessionPanel() {
       )}
     </div>
   );
-}
+});
+
+export default SessionPanel;

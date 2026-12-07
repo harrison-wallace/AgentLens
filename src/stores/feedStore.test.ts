@@ -181,6 +181,73 @@ describe("feedStore", () => {
     expect(entries[1].attributions["a.ts"]).toBeUndefined();
   });
 
+  it("updates multiple attributions in the same batch in one call and keeps newest-batch matching", () => {
+    const store = useFeedStore.getState();
+    store.addBatch([change("a.ts"), change("b.ts")]);
+    store.addBatch([change("a.ts"), change("c.ts")]);
+    const [newestBefore, olderBefore] = useFeedStore.getState().entries;
+
+    store.applyAttribution([
+      {
+        event: change("a.ts"),
+        attribution: {
+          sessionId: "s1",
+          agent: "claudeCode",
+          tool: "Edit",
+          summary: "first",
+          viaCommand: false,
+        },
+      },
+      {
+        event: change("a.ts"),
+        attribution: {
+          sessionId: "s1",
+          agent: "grok",
+          tool: "Write",
+          summary: "last wins",
+          viaCommand: false,
+        },
+      },
+      {
+        event: change("c.ts"),
+        attribution: {
+          sessionId: "s1",
+          agent: "grok",
+          tool: "Write",
+          summary: null,
+          viaCommand: false,
+        },
+      },
+      {
+        event: change("b.ts"),
+        attribution: {
+          sessionId: "s2",
+          agent: "antigravity",
+          tool: "Edit",
+          summary: null,
+          viaCommand: false,
+        },
+      },
+    ]);
+
+    const entries = useFeedStore.getState().entries;
+    expect(entries[0]?.kind).toBe("batch");
+    expect(entries[1]?.kind).toBe("batch");
+    if (entries[0]?.kind !== "batch" || entries[1]?.kind !== "batch") return;
+
+    expect(entries[0]).not.toBe(newestBefore);
+    expect(entries[1]).not.toBe(olderBefore);
+    expect(entries[0].attributions["a.ts"]).toMatchObject({ agent: "grok", summary: "last wins" });
+    expect(entries[0].attributions["c.ts"]).toMatchObject({ agent: "grok", tool: "Write" });
+    expect(entries[1].attributions["a.ts"]).toBeUndefined();
+    expect(entries[1].attributions["b.ts"]).toMatchObject({ agent: "antigravity", tool: "Edit" });
+    expect(useFeedStore.getState().lastAgentByPath).toEqual({
+      "a.ts": "grok",
+      "c.ts": "grok",
+      "b.ts": "antigravity",
+    });
+  });
+
   it("stores sidechain on an attribution", () => {
     const store = useFeedStore.getState();
     store.addBatch([change("a.ts")]);

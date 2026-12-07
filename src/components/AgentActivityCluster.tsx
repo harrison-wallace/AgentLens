@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react";
 import { sessionChipTitle } from "../lib/agent";
 import SessionChip from "./SessionChip";
 import { selectLiveSessions, useAgentStore } from "../stores/agentStore";
@@ -13,9 +14,9 @@ const MAX_CHIPS = 4;
  * Absolutely positioned: the path span is `flex-1 truncate`, so a normal
  * flex child would sit wherever the path ends rather than the header centre.
  */
-export default function AgentActivityCluster() {
+const AgentActivityCluster = memo(function AgentActivityCluster() {
   const sessions = useAgentStore((s) => s.sessions);
-  const live = selectLiveSessions(sessions);
+  const live = useMemo(() => selectLiveSessions(sessions), [sessions]);
 
   if (live.length === 0) return null;
 
@@ -32,14 +33,13 @@ export default function AgentActivityCluster() {
       aria-label="Agent activity"
     >
       {shown.map((session) => (
+        // pointer-events restored here so the title tooltip works; the
+        // cluster wrapper is pointer-events-none so the path underneath
+        // still receives clicks outside the chips.
         <span
           key={`${session.agent}:${session.id}`}
-          className="flex items-center justify-center"
+          className="pointer-events-auto flex items-center justify-center"
           title={sessionChipTitle(session)}
-          // pointer-events restored here so the title tooltip works; the
-          // cluster wrapper is pointer-events-none so the path underneath
-          // still receives clicks outside the chips.
-          style={{ pointerEvents: "auto" }}
         >
           <SessionChip session={session} size={CHIP_SIZE} />
         </span>
@@ -51,4 +51,6 @@ export default function AgentActivityCluster() {
       )}
     </div>
   );
-}
+});
+
+export default AgentActivityCluster;

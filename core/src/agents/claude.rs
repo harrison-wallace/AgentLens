@@ -70,6 +70,10 @@ pub struct ClaudeCode {
     /// fires on a real transition — re-emitting the same state would thrash
     /// the header indicator for nothing.
     last_activity: HashMap<String, AgentActivity>,
+    /// Cached transcript metadata keyed by path: `(modified, len, meta)`.
+    metadata_cache: HashMap<PathBuf, (Option<SystemTime>, u64, Metadata)>,
+    /// Cached transcript path keyed by session id.
+    transcript_paths: HashMap<String, PathBuf>,
     pub stats: ParseStats,
 }
 
@@ -83,6 +87,30 @@ impl ClaudeCode {
     #[cfg(test)]
     pub fn offsets_is_empty(&self) -> bool {
         self.offsets.is_empty()
+    }
+
+    fn cached_metadata(&mut self, path: &Path) -> Option<&Metadata> {
+        let Ok(file_meta) = std::fs::metadata(path) else {
+            self.metadata_cache.remove(path);
+            return None;
+        };
+        let modified = file_meta.modified().ok();
+        let len = file_meta.len();
+        let hit = self
+            .metadata_cache
+            .get(path)
+            .is_some_and(|(cached_mod, cached_len, _)| {
+                *cached_mod == modified && *cached_len == len
+            });
+        if !hit {
+            let Some(parsed) = read_metadata(path) else {
+                self.metadata_cache.remove(path);
+                return None;
+            };
+            self.metadata_cache
+                .insert(path.to_path_buf(), (modified, len, parsed));
+        }
+        self.metadata_cache.get(path).map(|(_, _, meta)| meta)
     }
 }
 
@@ -375,7 +403,7 @@ impl AgentProvider for ClaudeCode {
         looks_like_profile(dir)
     }
 
-    fn discover(&self, workspace: &Path, roots: &[PathBuf]) -> Vec<SessionRef> {
+    fn discover(&mut self, workspace: &Path, roots: &[PathBuf]) -> Vec<SessionRef> {
         // Registry first: it answers "which sessions are live, where, and are
         // they working" from one small file per process. Slug discovery fills
         // in everything the registry no longer tracks (process gone).
@@ -386,7 +414,14 @@ impl AgentProvider for ClaudeCode {
         }
 
         for path in candidate_transcripts(workspace, roots) {
-            let Some(meta) = read_metadata(&path) else {
+            let Some(id) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            // Live registry entry already won; skip reading the transcript tail.
+            if by_id.contains_key(&id) {
+                continue;
+            }
+            let Some(meta) = self.cached_metadata(&path) else {
                 continue;
             };
             // Any recorded position inside the workspace claims the
@@ -398,18 +433,17 @@ impl AgentProvider for ClaudeCode {
             {
                 continue;
             }
-            let Some(id) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
-                continue;
-            };
-            // Live registry entry wins: it already carries real activity.
             // Transcript-only sessions have no live process → Stale.
-            by_id.entry(id.clone()).or_insert(SessionRef {
-                id,
-                agent: AgentKind::ClaudeCode,
-                title: meta.title,
-                last_activity: meta.last_activity,
-                activity: AgentActivity::Stale,
-            });
+            by_id.insert(
+                id.clone(),
+                SessionRef {
+                    id,
+                    agent: AgentKind::ClaudeCode,
+                    title: meta.title.clone(),
+                    last_activity: meta.last_activity,
+                    activity: AgentActivity::Stale,
+                },
+            );
         }
 
         let mut sessions: Vec<SessionRef> = by_id.into_values().collect();
@@ -692,21 +726,29 @@ fn now_millis() -> i64 {
 }
 
 impl ClaudeCode {
-    /// Locate the transcript backing `session`, by id rather than by
-    /// remembering a path: the file can appear under a different root than
-    /// the one discovery happened to find it in.
+    /// Locate the transcript backing `session`, checking the cached path first
+    /// and falling back to `candidate_transcripts` only on a miss.
     fn transcript_path(
-        &self,
+        &mut self,
         workspace: &Path,
         session: &SessionRef,
         roots: &[PathBuf],
     ) -> Option<PathBuf> {
-        candidate_transcripts(workspace, roots)
+        if let Some(cached) = self.transcript_paths.get(&session.id) {
+            if cached.is_file() {
+                return Some(cached.clone());
+            }
+            self.transcript_paths.remove(&session.id);
+        }
+        let found = candidate_transcripts(workspace, roots)
             .into_iter()
             .find(|path| {
                 path.file_stem()
                     .is_some_and(|stem| stem == session.id.as_str())
-            })
+            })?;
+        self.transcript_paths
+            .insert(session.id.clone(), found.clone());
+        Some(found)
     }
 }
 
@@ -1405,6 +1447,52 @@ mod tests {
             old.activity,
             AgentActivity::Stale,
             "transcript without a live process is Stale"
+        );
+    }
+
+    #[test]
+    fn cached_metadata_refreshes_when_transcript_changes() {
+        let initial = concat!(
+            r#"{"type":"assistant","cwd":"/work/demo","aiTitle":"Initial title","timestamp":"2026-03-04T09:00:00.000Z"}"#,
+            "\n"
+        );
+        let (_dir, roots, file) = transcript_tree(initial, "cached-sess");
+
+        let mut provider = ClaudeCode::new();
+        let first = provider.discover(workspace(), &roots);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].title.as_deref(), Some("Initial title"));
+        assert_eq!(
+            first[0].last_activity,
+            epoch_millis("2026-03-04T09:00:00.000Z").unwrap()
+        );
+        assert!(provider.metadata_cache.contains_key(&file));
+
+        // Repeat without changes: cache remains valid.
+        let second = provider.discover(workspace(), &roots);
+        assert_eq!(second[0].title.as_deref(), Some("Initial title"));
+
+        // Append a new turn with a new title and timestamp: file grows, cache refreshes.
+        let mut handle = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap();
+        std::io::Write::write_all(
+            &mut handle,
+            concat!(
+                r#"{"type":"assistant","cwd":"/work/demo","aiTitle":"Updated title","timestamp":"2026-03-04T09:05:00.000Z"}"#,
+                "\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        let third = provider.discover(workspace(), &roots);
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].title.as_deref(), Some("Updated title"));
+        assert_eq!(
+            third[0].last_activity,
+            epoch_millis("2026-03-04T09:05:00.000Z").unwrap()
         );
     }
 

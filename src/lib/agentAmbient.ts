@@ -29,6 +29,7 @@ type PrevSession = {
 export function startAgentAmbient(): () => void {
   let cancelled = false;
   let focused = true;
+  let lastTrayText: string | null = null;
   const prev = new Map<string, PrevSession>();
   let seenGeneration = useAgentStore.getState().generation;
 
@@ -50,7 +51,8 @@ export function startAgentAmbient(): () => void {
   };
 
   const setTray = (text: string) => {
-    if (cancelled) return;
+    if (cancelled || text === lastTrayText) return;
+    lastTrayText = text;
     void invoke("set_tray_status", { text }).catch(() => {
       // No tray, or Linux (tooltips unsupported).
     });

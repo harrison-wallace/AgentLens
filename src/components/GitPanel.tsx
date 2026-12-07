@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { selectLiveSessions, useAgentStore } from "../stores/agentStore";
+import { memo, useState } from "react";
+import { useAgentStore } from "../stores/agentStore";
 import { useGitStore } from "../stores/gitStore";
 import { usePreviewStore } from "../stores/previewStore";
 import { useTreeStore } from "../stores/treeStore";
@@ -31,7 +31,7 @@ const BADGE: Record<GitStatusKind, string> = {
  * scope line is "the git you need mid-agent-session" — see the phase plan's
  * non-goals — and `git push` is zero clicks away in the terminal already.
  */
-export default function GitPanel() {
+const GitPanel = memo(function GitPanel() {
   const status = useGitStore((s) => s.status);
   const capabilities = useGitStore((s) => s.capabilities);
   const busy = useGitStore((s) => s.busy);
@@ -128,7 +128,9 @@ export default function GitPanel() {
       )}
     </div>
   );
-}
+});
+
+export default GitPanel;
 
 /**
  * The fix for the failure above it, when the failure is one stashing can fix.
@@ -164,9 +166,8 @@ function StashAndSwitch({ dirty }: { dirty: boolean }) {
 function BurstGuard() {
   const held = useGitStore((s) => s.held);
   const overrideBurst = useGitStore((s) => s.overrideBurst);
-  const sessions = useAgentStore((s) => s.sessions);
-  const writing = selectLiveSessions(sessions).some(
-    (session) => session.activity.kind === "working",
+  const writing = useAgentStore((s) =>
+    s.sessions.some((session) => session.activity.kind === "working"),
   );
 
   if (!writing && held === 0) return null;

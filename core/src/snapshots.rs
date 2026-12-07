@@ -96,24 +96,30 @@ pub fn diff(state: &SessionState, root: &Path, relative: &str) -> Result<Session
     } else {
         None
     };
-    let session = {
+    let (is_repository, captured_baseline) = {
         let guard = state.0.lock().map_err(|_| "session state poisoned")?;
-        guard.clone()
+        (guard.is_repository, guard.captured.get(relative).cloned())
     };
 
-    if !session.is_repository {
+    if !is_repository {
         return Ok(unavailable(relative, DiffUnavailable::NotARepository));
     }
+
+    let repo = Repository::open(root).ok();
+
     // An ignored file has no HEAD blob and never appears in git's status, so
     // both baseline sources come up empty for it — which would render as a
     // brand-new file rather than as "git can't tell you".
-    if is_git_ignored(root, relative) {
+    if repo
+        .as_ref()
+        .is_some_and(|r| r.is_path_ignored(Path::new(relative)).unwrap_or(false))
+    {
         return Ok(unavailable(relative, DiffUnavailable::NotTracked));
     }
 
-    let baseline = match session.captured.get(relative) {
-        Some(captured) => captured.clone(),
-        None => head_text(root, relative),
+    let baseline = match captured_baseline {
+        Some(captured) => captured,
+        None => repo.as_ref().and_then(|r| head_text(r, relative)),
     };
 
     Ok(SessionDiff {
@@ -133,14 +139,6 @@ fn unavailable(relative: &str, why: DiffUnavailable) -> SessionDiff {
     }
 }
 
-/// True if git ignores `relative`. Best-effort: an unreadable repo just means
-/// we fall through to the normal baseline lookup.
-fn is_git_ignored(root: &Path, relative: &str) -> bool {
-    Repository::open(root)
-        .and_then(|repo| repo.is_path_ignored(Path::new(relative)))
-        .unwrap_or(false)
-}
-
 /// Read a file as UTF-8, or `None` if it's missing, oversized, or not text.
 /// Every "can't show this" case collapses to `None` on purpose: the diff has
 /// no way to render a partial or lossy side.
@@ -154,8 +152,7 @@ fn read_text_capped(path: &Path) -> Option<String> {
 
 /// Content of `relative` at `HEAD`, or `None` if it isn't there (or isn't
 /// text). Used for files that were clean when the session started.
-fn head_text(root: &Path, relative: &str) -> Option<String> {
-    let repo = Repository::open(root).ok()?;
+fn head_text(repo: &Repository, relative: &str) -> Option<String> {
     let tree = repo.head().ok()?.peel_to_tree().ok()?;
     let entry = tree.get_path(Path::new(relative)).ok()?;
     let blob = repo.find_blob(entry.id()).ok()?;

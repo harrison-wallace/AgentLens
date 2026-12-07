@@ -1,3 +1,4 @@
+import { memo } from "react";
 import logo from "../assets/lens-logo.svg";
 import AgentActivityCluster from "./AgentActivityCluster";
 import { useFeedStore } from "../stores/feedStore";
@@ -12,7 +13,7 @@ function watchingSinceLabel(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export default function WorkspaceHeader() {
+const WorkspaceHeader = memo(function WorkspaceHeader() {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const close = useWorkspaceStore((s) => s.close);
   const restart = useWorkspaceStore((s) => s.restartSession);
@@ -120,7 +121,9 @@ export default function WorkspaceHeader() {
       </div>
     </header>
   );
-}
+});
+
+export default WorkspaceHeader;
 
 function IconButton({
   onClick,

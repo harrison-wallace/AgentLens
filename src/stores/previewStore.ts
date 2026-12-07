@@ -138,35 +138,44 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     if (workspaceKey) persistWorkspace(workspaceKey, tabs, activePath);
   };
 
-  const paintFromCache = (path: string, mode: PreviewMode): boolean => {
+  const cachedContent = (path: string, mode: PreviewMode) => {
     const entry = cache.get(path);
-    if (!entry) return false;
+    if (!entry) return null;
     if (mode === "current" && entry.hasPayload) {
-      set({
+      return {
         payload: entry.payload,
-        diff: null,
+        diff: null as SessionDiff | null,
         loading: false,
-        error: null,
-      });
-      return true;
+        error: null as string | null,
+      };
     }
     if (isDiffMode(mode) && entry.diffs[mode] !== undefined) {
-      set({
-        payload: null,
+      return {
+        payload: null as PreviewPayload | null,
         diff: entry.diffs[mode]!,
         loading: false,
-        error: null,
-      });
-      return true;
+        error: null as string | null,
+      };
     }
-    return false;
+    return null;
   };
 
-  const loadActive = async (path: string, mode: PreviewMode, force = false) => {
+  const loadActive = async (
+    path: string,
+    mode: PreviewMode,
+    force = false,
+    patch: Partial<PreviewStore> = {},
+  ) => {
     const gen = ++loadGen;
-    if (!force && paintFromCache(path, mode)) return;
+    if (!force) {
+      const cached = cachedContent(path, mode);
+      if (cached) {
+        set({ ...patch, ...cached });
+        return;
+      }
+    }
 
-    set({ loading: true, error: null, payload: null, diff: null });
+    set({ ...patch, loading: true, error: null, payload: null, diff: null });
     try {
       if (isDiffMode(mode)) {
         const diff =
@@ -198,9 +207,9 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
   const activatePath = async (path: string) => {
     const tab = withActive(get().tabs, path);
     if (!tab) return;
-    set({ activePath: path, ...emptyContent() });
+    const pending = loadActive(path, tab.mode, false, { activePath: path });
     remember();
-    await loadActive(path, tab.mode);
+    await pending;
   };
 
   const ensureTab = (path: string, permanent: boolean): OpenTab[] => {
@@ -250,18 +259,18 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
 
     openPreview: async (path) => {
       const tabs = ensureTab(path, false);
-      set({ tabs, activePath: path, ...emptyContent() });
-      remember();
       const tab = tabs.find((t) => t.path === path)!;
-      await loadActive(path, tab.mode);
+      const pending = loadActive(path, tab.mode, false, { tabs, activePath: path });
+      remember();
+      await pending;
     },
 
     openPermanent: async (path) => {
       const tabs = ensureTab(path, true);
-      set({ tabs, activePath: path, ...emptyContent() });
-      remember();
       const tab = tabs.find((t) => t.path === path)!;
-      await loadActive(path, tab.mode);
+      const pending = loadActive(path, tab.mode, false, { tabs, activePath: path });
+      remember();
+      await pending;
     },
 
     activate: async (path) => {
@@ -277,22 +286,35 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       const next = tabs.filter((t) => t.path !== path);
       cache.delete(path);
 
-      let activePath = get().activePath;
+      const prevActive = get().activePath;
+      let activePath = prevActive;
       if (activePath === path) {
         const neighbor = next[at] ?? next[at - 1] ?? null;
         activePath = neighbor?.path ?? null;
       }
 
       if (!activePath) {
+        loadGen += 1;
         set({ tabs: next, activePath: null, ...emptyContent() });
         remember();
         return;
       }
 
-      set({ tabs: next, activePath, ...emptyContent() });
-      remember();
+      if (activePath === prevActive) {
+        set({ tabs: next });
+        remember();
+        return;
+      }
+
       const tab = next.find((t) => t.path === activePath);
-      if (tab) await loadActive(activePath, tab.mode);
+      if (!tab) {
+        set({ tabs: next, activePath, ...emptyContent() });
+        remember();
+        return;
+      }
+      const pending = loadActive(activePath, tab.mode, false, { tabs: next, activePath });
+      remember();
+      await pending;
     },
 
     closeActive: async () => {
@@ -325,9 +347,9 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       if (current.mode === mode) return;
       const next = [...tabs];
       next[at] = { ...current, mode };
-      set({ tabs: next, ...emptyContent() });
+      const pending = loadActive(activePath, mode, false, { tabs: next });
       remember();
-      await loadActive(activePath, mode);
+      await pending;
     },
 
     refresh: async () => {
@@ -341,9 +363,13 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
 
     invalidate: (paths) => {
       // Drop the whole entry so every diff mode re-fetches, not just the active one.
-      for (const path of paths) cache.delete(path);
       const active = get().activePath;
-      if (active && [...paths].includes(active)) {
+      let activeHit = false;
+      for (const path of paths) {
+        cache.delete(path);
+        if (active && path === active) activeHit = true;
+      }
+      if (activeHit) {
         void get().refresh();
       }
     },

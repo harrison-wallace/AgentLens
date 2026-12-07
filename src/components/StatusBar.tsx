@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import BranchControl from "./BranchControl";
 import { DEFAULT_ZOOM, useAppearanceStore } from "../stores/appearanceStore";
 import { useConnectionStore } from "../stores/connectionStore";
@@ -111,7 +111,7 @@ function ZoomChip() {
   );
 }
 
-export default function StatusBar() {
+const StatusBar = memo(function StatusBar() {
   const status = useGitStore((s) => s.status);
   const watcher = useWatcherStore((s) => s.status);
   const capabilities = useGitStore((s) => s.capabilities);
@@ -161,4 +161,6 @@ export default function StatusBar() {
       </span>
     </footer>
   );
-}
+});
+
+export default StatusBar;

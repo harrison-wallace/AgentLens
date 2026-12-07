@@ -63,7 +63,7 @@ impl AgentState {
         }
     }
 
-    fn discover(&self, workspace: &Path, roots: &[PathBuf]) -> Vec<SessionRef> {
+    fn discover(&mut self, workspace: &Path, roots: &[PathBuf]) -> Vec<SessionRef> {
         let mut sessions = self.claude.discover(workspace, roots);
         sessions.extend(self.grok.discover(workspace, roots));
         sessions.extend(self.agy.discover(workspace, roots));
@@ -266,7 +266,7 @@ impl Engine {
                 let ws = workspace::current(&self.workspace)?;
                 let roots =
                     agents::resolve_roots(&settings::current_app(&self.settings)?.agent_roots);
-                let guard = self.agents.lock().map_err(|_| "agent state poisoned")?;
+                let mut guard = self.agents.lock().map_err(|_| "agent state poisoned")?;
                 ok(guard.discover(&ws.root, &roots))
             }
             Command::AgentRoots => ok(agents::describe_roots(

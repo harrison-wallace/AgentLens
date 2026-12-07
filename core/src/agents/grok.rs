@@ -100,6 +100,10 @@ pub struct Grok {
     /// found nothing" — so a missing `chat_history` does not re-read forever,
     /// and paths outside the workspace stay dropped rather than re-tried.
     path_cache: HashMap<(String, String), Vec<String>>,
+    /// Cached last-activity timestamp per `events.jsonl`: `(modified, len, ts)`.
+    last_activity_cache: HashMap<PathBuf, (Option<SystemTime>, u64, i64)>,
+    /// Cached `events.jsonl` path keyed by session id.
+    events_paths: HashMap<String, PathBuf>,
     pub stats: ParseStats,
 }
 
@@ -212,7 +216,7 @@ impl AgentProvider for Grok {
         looks_like_root(dir)
     }
 
-    fn discover(&self, workspace: &Path, roots: &[PathBuf]) -> Vec<SessionRef> {
+    fn discover(&mut self, workspace: &Path, roots: &[PathBuf]) -> Vec<SessionRef> {
         let now = now_millis();
         let mut sessions = Vec::new();
         for root in roots {
@@ -247,7 +251,8 @@ impl AgentProvider for Grok {
                         continue;
                     }
                     let id = session_entry.file_name().to_string_lossy().into_owned();
-                    let last_activity = file_last_activity(&events_file);
+                    self.events_paths.insert(id.clone(), events_file.clone());
+                    let last_activity = self.cached_last_activity(&events_file);
                     // Registry first (a listed live pid is Idle), then
                     // recency, then Stale. The registry carries no phase
                     // state, so listed never means Working.
@@ -322,7 +327,8 @@ impl AgentProvider for Grok {
                 return self.maybe_dwell(session);
             };
             let complete = &bytes[..=last_newline];
-            self.offsets.insert(path, offset + complete.len() as u64);
+            self.offsets
+                .insert(path.clone(), offset + complete.len() as u64);
 
             for line in String::from_utf8_lossy(complete).lines() {
                 if line.trim().is_empty() {
@@ -331,7 +337,7 @@ impl AgentProvider for Grok {
                 self.stats.records += 1;
                 match serde_json::from_str::<Value>(line) {
                     Ok(record) => {
-                        if let Some(batch) = self.events_from(&record, session, workspace, roots) {
+                        if let Some(batch) = self.events_from(&record, session, workspace, &path) {
                             events.extend(batch);
                         } else if self.unsupported.contains(&session.id) {
                             // Unknown schema: drop everything for this
@@ -355,7 +361,31 @@ impl AgentProvider for Grok {
 }
 
 impl Grok {
-    fn events_path(&self, session: &SessionRef, roots: &[PathBuf]) -> Option<PathBuf> {
+    fn cached_last_activity(&mut self, path: &Path) -> i64 {
+        let Ok(meta) = std::fs::metadata(path) else {
+            self.last_activity_cache.remove(path);
+            return 0;
+        };
+        let modified = meta.modified().ok();
+        let len = meta.len();
+        if let Some(&(cached_mod, cached_len, cached_ts)) = self.last_activity_cache.get(path) {
+            if cached_mod == modified && cached_len == len {
+                return cached_ts;
+            }
+        }
+        let ts = file_last_activity(path);
+        self.last_activity_cache
+            .insert(path.to_path_buf(), (modified, len, ts));
+        ts
+    }
+
+    fn events_path(&mut self, session: &SessionRef, roots: &[PathBuf]) -> Option<PathBuf> {
+        if let Some(cached) = self.events_paths.get(&session.id) {
+            if cached.is_file() {
+                return Some(cached.clone());
+            }
+            self.events_paths.remove(&session.id);
+        }
         for root in roots {
             let sessions_dir = root.join("sessions");
             let Ok(cwd_entries) = std::fs::read_dir(&sessions_dir) else {
@@ -368,6 +398,8 @@ impl Grok {
                 }
                 let candidate = cwd_path.join(&session.id).join("events.jsonl");
                 if candidate.is_file() {
+                    self.events_paths
+                        .insert(session.id.clone(), candidate.clone());
                     return Some(candidate);
                 }
             }
@@ -382,7 +414,7 @@ impl Grok {
         record: &Value,
         session: &SessionRef,
         workspace: &Path,
-        roots: &[PathBuf],
+        events_path: &Path,
     ) -> Option<Vec<AgentEvent>> {
         let event_type = record.get("type").and_then(Value::as_str).unwrap_or("");
         let at = ts_of(record);
@@ -420,7 +452,7 @@ impl Grok {
                     record
                         .get("tool_call_id")
                         .and_then(Value::as_str)
-                        .map(|id| self.paths_for(session, id, workspace, roots))
+                        .map(|id| self.paths_for(session, id, workspace, events_path))
                         .unwrap_or_default()
                 } else {
                     Vec::new()
@@ -533,13 +565,13 @@ impl Grok {
         session: &SessionRef,
         tool_call_id: &str,
         workspace: &Path,
-        roots: &[PathBuf],
+        events_path: &Path,
     ) -> Vec<String> {
         let key = (session.id.clone(), tool_call_id.to_string());
         if let Some(paths) = self.path_cache.get(&key) {
             return paths.clone();
         }
-        self.refresh_path_cache(session, workspace, roots);
+        self.refresh_path_cache(session, workspace, events_path);
         // A full scan that still found nothing for this id is a permanent
         // miss for this workspace open: insert empty so the next poll does
         // not re-read the tail for every tool without arguments.
@@ -550,10 +582,7 @@ impl Grok {
     /// `tool_calls[].id` → paths into the cache. Only paths are kept; the
     /// rest of each record (prompts, edit bodies) is discarded as soon as
     /// the line is parsed.
-    fn refresh_path_cache(&mut self, session: &SessionRef, workspace: &Path, roots: &[PathBuf]) {
-        let Some(events_path) = self.events_path(session, roots) else {
-            return;
-        };
+    fn refresh_path_cache(&mut self, session: &SessionRef, workspace: &Path, events_path: &Path) {
         let Some(session_dir) = events_path.parent() else {
             return;
         };
@@ -1363,5 +1392,49 @@ mod tests {
             )),
             "missing history must not error: {events:?}"
         );
+    }
+
+    #[test]
+    fn file_last_activity_cache_invalidates_when_events_file_grows() {
+        let initial_ts = 1_700_000_000_000_i64;
+        let (_dir, roots, file) = session_tree(
+            &format!(
+                "{{\"type\":\"phase_changed\",\"ts\":{initial_ts},\"phase\":\"streaming_text\"}}\n"
+            ),
+            "sess-cache-grow",
+            "/home/dev/project",
+        );
+
+        let mut provider = Grok::new();
+        let first = provider.discover(workspace(), &roots);
+        assert_eq!(first[0].last_activity, initial_ts);
+        assert_eq!(
+            provider.last_activity_cache.get(&file).unwrap().2,
+            initial_ts
+        );
+        assert_eq!(provider.events_paths.get("sess-cache-grow"), Some(&file));
+
+        // Repeat without modifying the file: cached value stays intact.
+        let second = provider.discover(workspace(), &roots);
+        assert_eq!(second[0].last_activity, initial_ts);
+
+        // Append a newer event: file grows, cache invalidates and updates.
+        let newer_ts = now_millis();
+        let mut handle = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap();
+        std::io::Write::write_all(
+            &mut handle,
+            format!(
+                "{{\"type\":\"phase_changed\",\"ts\":{newer_ts},\"phase\":\"streaming_text\"}}\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        let third = provider.discover(workspace(), &roots);
+        assert_eq!(third[0].last_activity, newer_ts);
+        assert_eq!(provider.last_activity_cache.get(&file).unwrap().2, newer_ts);
     }
 }

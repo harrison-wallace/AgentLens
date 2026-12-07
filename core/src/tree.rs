@@ -22,16 +22,15 @@ const MAX_INDEXED_FILES: usize = 50_000;
 /// what's ignored.
 pub(crate) const BUILTIN_IGNORED_DIRS: [&str; 3] = [".git", "node_modules", "target"];
 
-/// One directory listing pass. `honour_gitignore` off means every entry is
-/// returned; the built-in ignore list still applies either way.
-fn collect_entries(root: &Path, target: &Path, honour_gitignore: bool) -> Vec<DirEntryNode> {
+/// Immediate non-ignored children of `target`, workspace-relative.
+fn collect_visible_paths(root: &Path, target: &Path) -> HashSet<String> {
     WalkBuilder::new(target)
         .max_depth(Some(1))
         .hidden(false)
-        .git_ignore(honour_gitignore)
-        .git_exclude(honour_gitignore)
-        .git_global(honour_gitignore)
-        .ignore(honour_gitignore)
+        .git_ignore(true)
+        .git_exclude(true)
+        .git_global(true)
+        .ignore(true)
         // `ignore` only applies `.gitignore` inside a real repository by
         // default. The watcher reads it either way, so requiring git here
         // would make the tree and the feed disagree in a plain directory.
@@ -46,10 +45,29 @@ fn collect_entries(root: &Path, target: &Path, honour_gitignore: bool) -> Vec<Di
                 .map(|name| !BUILTIN_IGNORED_DIRS.contains(&name))
                 .unwrap_or(true)
         })
+        .filter_map(|entry| to_workspace_relative(root, entry.path()))
+        .collect()
+}
+
+/// Immediate children of `target` via a shallow `read_dir` pass, with
+/// built-in ignored directories filtered out.
+fn collect_all_entries(root: &Path, target: &Path) -> Vec<DirEntryNode> {
+    let Ok(read_dir) = std::fs::read_dir(target) else {
+        return Vec::new();
+    };
+    read_dir
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .map(|name| !BUILTIN_IGNORED_DIRS.contains(&name))
+                .unwrap_or(true)
+        })
         .filter_map(|entry| {
             let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
             let name = entry.file_name().to_string_lossy().into_owned();
-            let path = to_workspace_relative(root, entry.path())?;
+            let path = to_workspace_relative(root, &entry.path())?;
             Some(DirEntryNode {
                 name,
                 path,
@@ -107,11 +125,11 @@ fn ancestors_ignore(root: &Path, relative: &str) -> bool {
 /// sorted by name case-insensitively.
 ///
 /// Entries git ignores are flagged `ignored` and kept only when `show_ignored`
-/// is on or `visibility` forces them (a pin, or an agent context file). Which
-/// entries those are is worked out by listing the directory twice — once with
-/// `.gitignore` applied and once without — rather than re-implementing
+/// is on or `visibility` forces them (a pin, or an agent context file).
+/// Visibility is determined by comparing a gitignore-aware `WalkBuilder` pass
+/// against a shallow `std::fs::read_dir` listing rather than re-implementing
 /// gitignore matching, which would drift from the walker over nested ignore
-/// files. Both passes are one shallow directory read, so the second is cheap.
+/// files.
 pub fn list_dir(
     root: &Path,
     relative: &str,
@@ -120,14 +138,16 @@ pub fn list_dir(
 ) -> Result<Vec<DirEntryNode>, String> {
     let target = resolve_in_workspace(root, relative)?;
 
-    let visible: HashSet<String> = collect_entries(root, &target, true)
-        .into_iter()
-        .map(|entry| entry.path)
-        .collect();
     // Everything inside an ignored directory is ignored too, whatever the
-    // walk started at `target` thinks.
+    // walk started at `target` thinks — and in that case we can skip the
+    // gitignore walk altogether.
     let inherited = ancestors_ignore(root, relative);
-    let mut entries = collect_entries(root, &target, false);
+    let visible = if inherited {
+        HashSet::new()
+    } else {
+        collect_visible_paths(root, &target)
+    };
+    let mut entries = collect_all_entries(root, &target);
     for entry in &mut entries {
         entry.ignored = inherited || !visible.contains(&entry.path);
         entry.agent_context = visibility.show_agent_context && is_agent_context(&entry.path);
@@ -140,11 +160,7 @@ pub fn list_dir(
     // git's tracking, so they keep applying even when ignored files are shown.
     entries.retain(|entry| !is_extra_ignored(extra, &entry.path, entry.is_dir));
 
-    entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-        (true, false) => std::cmp::Ordering::Less,
-        (false, true) => std::cmp::Ordering::Greater,
-        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-    });
+    entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
 
     Ok(entries)
 }
@@ -162,24 +178,40 @@ pub fn list_files(root: &Path, extra: &Gitignore, visibility: &Visibility) -> Ve
         .take(MAX_INDEXED_FILES)
         .collect();
 
-    // With everything shown already, there is nothing left to force.
-    if visibility.show_ignored {
+    // With everything shown already, or the cap already reached, there is
+    // nothing left to force.
+    if visibility.show_ignored || files.len() >= MAX_INDEXED_FILES {
         return files;
     }
 
-    let mut seen: HashSet<String> = files.iter().cloned().collect();
+    let mut seen: Option<HashSet<String>> = None;
     for forced in visibility.forced_roots() {
+        if files.len() >= MAX_INDEXED_FILES {
+            break;
+        }
         let Ok(target) = resolve_in_workspace(root, forced) else {
             continue;
         };
         if target.is_dir() {
+            // Only build the lookup set when walking a forced directory, so
+            // file-only forced roots avoid cloning up to 50k paths.
+            let seen_set = seen.get_or_insert_with(|| files.iter().cloned().collect());
             for path in walk_files(root, &target, extra, true) {
-                if seen.insert(path.clone()) {
+                if seen_set.insert(path.clone()) {
                     files.push(path);
+                    if files.len() >= MAX_INDEXED_FILES {
+                        break;
+                    }
                 }
             }
-        } else if target.is_file() && seen.insert(forced.to_string()) {
-            files.push(forced.to_string());
+        } else if target.is_file() {
+            let already_present = match seen.as_mut() {
+                Some(seen_set) => !seen_set.insert(forced.to_string()),
+                None => files.iter().any(|f| f == forced),
+            };
+            if !already_present {
+                files.push(forced.to_string());
+            }
         }
     }
 
@@ -607,6 +639,68 @@ mod tests {
                 ("notes/drafts", "drafts", true, true),
                 ("README.md", "README.md", false, true),
                 ("notes/gone.md", "gone.md", false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn list_files_deduplicates_file_only_forced_roots() {
+        let dir = agent_workspace();
+        let root = dir.path();
+        // `AGENTS.md` is forced twice (via pin and `show_agent_context`),
+        // `README.md` is already tracked, and `notes/scratch.md` is an
+        // ignored file pin with no directory pins in play.
+        let vis = Visibility::new(
+            &WorkspaceSettings {
+                pinned: vec![
+                    "AGENTS.md".to_string(),
+                    "README.md".to_string(),
+                    "notes/scratch.md".to_string(),
+                    "notes/scratch.md".to_string(),
+                ],
+                ..Default::default()
+            },
+            &AppSettings::default(),
+        );
+
+        let files = list_files(root, &no_extra(), &vis);
+        assert_eq!(
+            files.iter().filter(|f| f.as_str() == "AGENTS.md").count(),
+            1
+        );
+        assert_eq!(
+            files.iter().filter(|f| f.as_str() == "README.md").count(),
+            1
+        );
+        assert_eq!(
+            files
+                .iter()
+                .filter(|f| f.as_str() == "notes/scratch.md")
+                .count(),
+            1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_dir_reports_symlinks_without_marking_them_as_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("real_dir")).unwrap();
+        std::os::unix::fs::symlink(root.join("real_dir"), root.join("link_to_dir")).unwrap();
+        std::os::unix::fs::symlink(root.join("missing"), root.join("broken_link")).unwrap();
+
+        let entries = list_dir(root, "", &no_extra(), &plain(false)).unwrap();
+        let got: Vec<(&str, bool)> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.is_dir))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("real_dir", true),
+                ("broken_link", false),
+                ("link_to_dir", false),
             ]
         );
     }

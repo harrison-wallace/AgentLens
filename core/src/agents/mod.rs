@@ -233,7 +233,7 @@ pub trait AgentProvider {
     /// active first. Empty is the normal answer, not a failure. Roots that
     /// belong to a different agent are ignored, so callers can pass all of
     /// them to every provider.
-    fn discover(&self, workspace: &Path, roots: &[PathBuf]) -> Vec<SessionRef>;
+    fn discover(&mut self, workspace: &Path, roots: &[PathBuf]) -> Vec<SessionRef>;
 
     /// Records appended to `session` since the last call, as normalized
     /// events. The provider owns its own read offset, so this is a poll: call

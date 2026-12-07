@@ -219,42 +219,47 @@ export const useFeedStore = create<FeedStore>((set, get) => ({
   // mutating `attributions` in place would leave the feed looking unclaimed.
   applyAttribution: (events) => {
     if (events.length === 0) return;
-    let entries = get().entries;
-    let changed = false;
-    let lastAgentByPath = get().lastAgentByPath;
-    let agentsChanged = false;
 
+    const pending = new Map<string, Attribution>();
     for (const { event, attribution } of events) {
       if (!attribution) continue;
-      const path = event.path;
-      if (!agentsChanged) {
-        lastAgentByPath = { ...lastAgentByPath };
-        agentsChanged = true;
-      }
+      pending.set(event.path, attribution);
+    }
+    if (pending.size === 0) return;
+
+    const lastAgentByPath = { ...get().lastAgentByPath };
+    for (const [path, attribution] of pending) {
       lastAgentByPath[path] = attribution.agent;
-      for (let i = 0; i < entries.length; i += 1) {
-        const entry = entries[i];
-        if (!entry || entry.kind !== "batch") continue;
-        if (!entry.events.some((e) => e.path === path)) continue;
-        // Replace the entry rather than mutating — same reason as endGap.
-        if (!changed) {
-          entries = entries.slice();
-          changed = true;
-        }
-        entries[i] = {
-          ...entry,
-          attributions: { ...entry.attributions, [path]: attribution },
-        };
-        break;
+    }
+
+    const prevEntries = get().entries;
+    let nextEntries: FeedEntry[] | null = null;
+
+    for (let i = 0; i < prevEntries.length; i += 1) {
+      const entry = prevEntries[i];
+      if (!entry || entry.kind !== "batch") continue;
+
+      let matched: Record<string, Attribution> | null = null;
+      for (const e of entry.events) {
+        const attr = pending.get(e.path);
+        if (!attr) continue;
+        if (!matched) matched = { ...entry.attributions };
+        matched[e.path] = attr;
+        pending.delete(e.path);
+        if (pending.size === 0) break;
+      }
+
+      if (matched) {
+        if (!nextEntries) nextEntries = prevEntries.slice();
+        nextEntries[i] = { ...entry, attributions: matched };
+        if (pending.size === 0) break;
       }
     }
 
-    if (changed || agentsChanged) {
-      set({
-        ...(changed ? { entries } : {}),
-        ...(agentsChanged ? { lastAgentByPath } : {}),
-      });
-    }
+    set({
+      ...(nextEntries ? { entries: nextEntries } : {}),
+      lastAgentByPath,
+    });
   },
 
   beginGap: (at) => {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import SessionPanel from "./SessionPanel";
 import { useFeedStore, type FeedEntry } from "../stores/feedStore";
 import { usePreviewStore } from "../stores/previewStore";
@@ -96,9 +96,15 @@ function groupBatchEvents(
   return groups;
 }
 
-export default function ActivityFeed() {
+/** Fallback attributions object so FeedBlock keeps a stable prop/deps reference. */
+const EMPTY_ATTRIBUTIONS: Record<string, Attribution> = {};
+
+type FeedBatchEntry = Omit<Extract<FeedEntry, { kind: "batch" }>, "attributions"> & {
+  attributions?: Record<string, Attribution>;
+};
+
+const ActivityFeed = memo(function ActivityFeed() {
   const entries = useFeedStore((s) => s.entries);
-  const revealPath = useTreeStore((s) => s.revealPath);
   // Kind filter, sort, and agent-only live here together — the feed's view
   // preferences, not a separate store. Default agent-only off so external
   // edits stay in the list until the user asks otherwise.
@@ -108,10 +114,22 @@ export default function ActivityFeed() {
 
   // Forces a re-render every so often so "just now" / "12s ago" headers
   // stay roughly accurate without a timer per entry.
-  const [, setTick] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const hasEntries = entries.length > 0;
   useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), TICK_INTERVAL_MS);
-    return () => clearInterval(id);
+    if (!hasEntries) return;
+    // Catch up immediately after an idle stretch before the first 15s tick.
+    const kick = setTimeout(() => setNow(Date.now()), 0);
+    const id = setInterval(() => setNow(Date.now()), TICK_INTERVAL_MS);
+    return () => {
+      clearTimeout(kick);
+      clearInterval(id);
+    };
+  }, [hasEntries]);
+
+  const handleSelect = useCallback((path: string) => {
+    void useTreeStore.getState().revealPath(path);
+    void usePreviewStore.getState().openPermanent(path);
   }, []);
 
   const totals = useMemo(() => countFeedByKind(entries), [entries]);
@@ -129,7 +147,7 @@ export default function ActivityFeed() {
     });
   };
 
-  if (entries.length === 0) {
+  if (!hasEntries) {
     return (
       <div className="flex h-full min-h-0 flex-col">
         <SessionPanel />
@@ -162,35 +180,18 @@ export default function ActivityFeed() {
             entry.kind === "gap" ? (
               <GapMarker key={entry.id} entry={entry} />
             ) : entry.kind === "tools" ? (
-              <ToolBlock
-                key={entry.id}
-                entry={entry}
-                onSelect={(path) => {
-                  void revealPath(path);
-                  void usePreviewStore.getState().openPermanent(path);
-                }}
-              />
+              <ToolBlock key={entry.id} entry={entry} onSelect={handleSelect} now={now} />
             ) : (
-              <FeedBlock
-                key={entry.id}
-                entry={{
-                  ...entry,
-                  // presentFeedEntries keeps attributions optional for pure
-                  // helper fixtures; the store always supplies an object.
-                  attributions: entry.attributions ?? {},
-                }}
-                onSelect={(path) => {
-                  void revealPath(path);
-                  void usePreviewStore.getState().openPermanent(path);
-                }}
-              />
+              <FeedBlock key={entry.id} entry={entry} onSelect={handleSelect} now={now} />
             ),
           )
         )}
       </div>
     </div>
   );
-}
+});
+
+export default ActivityFeed;
 
 /**
  * Compact status-bar twin: kind counts as filters, agent-only toggle, mono
@@ -283,7 +284,11 @@ function FeedToolbar({
  * nothing happened while the link was down, which is the one thing that
  * cannot be known.
  */
-function GapMarker({ entry }: { entry: Extract<FeedEntry, { kind: "gap" }> }) {
+const GapMarker = memo(function GapMarker({
+  entry,
+}: {
+  entry: Extract<FeedEntry, { kind: "gap" }>;
+}) {
   const open = entry.to === null;
   return (
     <div
@@ -297,16 +302,22 @@ function GapMarker({ entry }: { entry: Extract<FeedEntry, { kind: "gap" }> }) {
       <span aria-hidden className="h-px flex-1 bg-border" />
     </div>
   );
-}
+});
 
-function FeedBlock({
+const FeedBlock = memo(function FeedBlock({
   entry,
   onSelect,
+  now,
 }: {
-  entry: Extract<FeedEntry, { kind: "batch" }>;
+  entry: FeedBatchEntry;
   onSelect: (path: string) => void;
+  now: number;
 }) {
-  const groups = groupBatchEvents(entry.events, entry.attributions);
+  const attributions = entry.attributions ?? EMPTY_ATTRIBUTIONS;
+  const groups = useMemo(
+    () => groupBatchEvents(entry.events, attributions),
+    [entry.events, attributions],
+  );
   // Flatten for the +N more budget — same cap as before, across groups.
   let remaining = MAX_ROWS_PER_BATCH;
   const rendered: {
@@ -326,12 +337,14 @@ function FeedBlock({
     rendered.push({ group, events: slice });
   }
 
-  const parts = kindCountParts(countByKind(entry.events));
+  const parts = useMemo(() => kindCountParts(countByKind(entry.events)), [entry.events]);
 
   return (
     <div className="border-b border-border px-3 py-2">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="shrink-0 text-[11px] text-text-muted">{groupLabel(entry.at)}</span>
+        <span className="shrink-0 text-[11px] text-text-muted">
+          {groupLabel(entry.at, Math.max(now, entry.at))}
+        </span>
         <span className="flex min-w-0 items-center justify-end gap-2 overflow-hidden text-[11px] tabular-nums">
           {parts.map(({ kind, badge, count }) => (
             <span key={kind} className={`shrink-0 ${KIND_CLASS[kind]}`}>
@@ -367,18 +380,20 @@ function FeedBlock({
       {hidden > 0 && <p className="mt-1 px-1 text-[11px] text-text-muted">+{hidden} more</p>}
     </div>
   );
-}
+});
 
 /**
  * A block of observational tool calls (read, grep, shell) — the work that
  * leaves no filesystem trace, so nothing else in the feed would show it.
  */
-function ToolBlock({
+const ToolBlock = memo(function ToolBlock({
   entry,
   onSelect,
+  now,
 }: {
   entry: Extract<FeedEntry, { kind: "tools" }>;
   onSelect: (path: string) => void;
+  now: number;
 }) {
   const hidden = Math.max(0, entry.calls.length - MAX_ROWS_PER_BATCH);
   const shown = entry.calls.slice(0, MAX_ROWS_PER_BATCH);
@@ -386,7 +401,9 @@ function ToolBlock({
   return (
     <div className="border-b border-border px-3 py-2">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="shrink-0 text-[11px] text-text-muted">{groupLabel(entry.at)}</span>
+        <span className="shrink-0 text-[11px] text-text-muted">
+          {groupLabel(entry.at, Math.max(now, entry.at))}
+        </span>
         <span className="shrink-0 text-[11px] tabular-nums text-agent-working">
           › {entry.calls.length}
         </span>
@@ -438,7 +455,7 @@ function ToolBlock({
       {hidden > 0 && <p className="mt-1 px-1 text-[11px] text-text-muted">+{hidden} more</p>}
     </div>
   );
-}
+});
 
 /**
  * Provider mark + tool (+ optional summary). `viaCommand` is visibly lower

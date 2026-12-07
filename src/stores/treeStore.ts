@@ -1,6 +1,5 @@
 import { create } from "zustand";
 import { listDir } from "../lib/tauri";
-import { parentDirsOf } from "../lib/treeRows";
 import type { DirEntryNode, FsEvent } from "../lib/protocol";
 
 /** How long a changed row keeps its glow. */
@@ -8,6 +7,15 @@ const GLOW_DURATION_MS = 60_000;
 
 function toErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+function parentDirOf(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash === -1 ? "" : path.slice(0, slash);
+}
+
+function isGitignorePath(path: string): boolean {
+  return path === ".gitignore" || path.endsWith("/.gitignore");
 }
 
 interface TreeStore {
@@ -46,128 +54,213 @@ interface TreeStore {
   reset: () => void;
 }
 
-export const useTreeStore = create<TreeStore>((set, get) => ({
-  childrenByPath: {},
-  expanded: new Set(),
-  loading: new Set(),
-  errors: {},
-  selected: null,
-  selectedIsDir: false,
-  recentlyChanged: {},
+export const useTreeStore = create<TreeStore>((set, get) => {
+  /** Bumped on `reset()` so stale workspace responses are dropped. */
+  let generation = 0;
+  /** Per-directory request sequence so a superseded `listDir` cannot overwrite newer state. */
+  const dirSeq = new Map<string, number>();
 
-  loadDir: async (path) => {
+  const reloadDirs = async (dirs: string[]): Promise<void> => {
+    const uniqueDirs = Array.from(new Set(dirs));
+    if (uniqueDirs.length === 0) return;
+
+    const reqGen = generation;
+    const seqByDir = new Map<string, number>();
     const loading = new Set(get().loading);
-    loading.add(path);
+    for (const dir of uniqueDirs) {
+      loading.add(dir);
+      const seq = (dirSeq.get(dir) ?? 0) + 1;
+      dirSeq.set(dir, seq);
+      seqByDir.set(dir, seq);
+    }
     set({ loading });
 
-    try {
-      const children = await listDir(path);
-      const errors = { ...get().errors };
-      delete errors[path];
-      const nextLoading = new Set(get().loading);
-      nextLoading.delete(path);
-      set({
-        childrenByPath: { ...get().childrenByPath, [path]: children },
-        errors,
-        loading: nextLoading,
-      });
-    } catch (err) {
-      const nextLoading = new Set(get().loading);
-      nextLoading.delete(path);
-      set({
-        errors: { ...get().errors, [path]: toErrorMessage(err) },
-        loading: nextLoading,
-      });
-    }
-  },
+    const results = await Promise.allSettled(uniqueDirs.map((dir) => listDir(dir)));
+    if (reqGen !== generation) return;
 
-  toggle: (path) => {
-    const expanded = new Set(get().expanded);
-    if (expanded.has(path)) {
-      expanded.delete(path);
-      set({ expanded });
-      return;
-    }
-    expanded.add(path);
-    set({ expanded });
-    if (!get().childrenByPath[path]) {
-      void get().loadDir(path);
-    }
-  },
+    let nextChildren = get().childrenByPath;
+    let childrenChanged = false;
+    let nextErrors = get().errors;
+    let errorsChanged = false;
+    const nextLoading = new Set(get().loading);
+    let anyApplied = false;
 
-  collapse: (path) => {
-    const expanded = new Set(get().expanded);
-    if (expanded.delete(path)) set({ expanded });
-  },
+    for (let i = 0; i < uniqueDirs.length; i++) {
+      const dir = uniqueDirs[i]!;
+      if (dirSeq.get(dir) !== seqByDir.get(dir)) continue;
 
-  select: (path, isDir) => set({ selected: path, selectedIsDir: isDir }),
-
-  revealPath: async (path, isDir = false) => {
-    // Every segment named here gets expanded, so a file's own name comes off
-    // the end while a directory's stays on — revealing a directory opens it.
-    const segments = path.split("/");
-    if (!isDir) segments.pop();
-    let ancestor = "";
-    for (const segment of segments) {
-      ancestor = ancestor ? `${ancestor}/${segment}` : segment;
-      if (!get().expanded.has(ancestor)) {
-        set({ expanded: new Set(get().expanded).add(ancestor) });
-      }
-      if (!get().childrenByPath[ancestor]) {
-        await get().loadDir(ancestor);
-      }
-    }
-    set({ selected: path, selectedIsDir: isDir });
-  },
-
-  reloadLoaded: async () => {
-    const paths = Object.keys(get().childrenByPath);
-    await Promise.all(paths.map((path) => get().loadDir(path)));
-  },
-
-  applyFsChanges: (events) => {
-    if (events.length === 0) return;
-
-    const now = Date.now();
-    const recentlyChanged = { ...get().recentlyChanged };
-    for (const event of events) {
-      recentlyChanged[event.path] = now;
-    }
-    set({ recentlyChanged });
-
-    const childrenByPath = get().childrenByPath;
-    const dirs = parentDirsOf(events.map((e) => e.path));
-    for (const dir of dirs) {
-      if (dir in childrenByPath) {
-        void get().loadDir(dir);
-      }
-    }
-  },
-
-  pruneGlow: (now) => {
-    const recentlyChanged = get().recentlyChanged;
-    const next: Record<string, number> = {};
-    let changed = false;
-    for (const [path, at] of Object.entries(recentlyChanged)) {
-      if (now - at < GLOW_DURATION_MS) {
-        next[path] = at;
+      anyApplied = true;
+      nextLoading.delete(dir);
+      const result = results[i]!;
+      if (result.status === "fulfilled") {
+        if (!childrenChanged) {
+          nextChildren = { ...nextChildren };
+          childrenChanged = true;
+        }
+        nextChildren[dir] = result.value;
+        if (dir in nextErrors) {
+          if (!errorsChanged) {
+            nextErrors = { ...nextErrors };
+            errorsChanged = true;
+          }
+          delete nextErrors[dir];
+        }
       } else {
-        changed = true;
+        if (!errorsChanged) {
+          nextErrors = { ...nextErrors };
+          errorsChanged = true;
+        }
+        nextErrors[dir] = toErrorMessage(result.reason);
       }
     }
-    if (changed) set({ recentlyChanged: next });
-  },
 
-  clearGlow: () => set({ recentlyChanged: {} }),
+    if (!anyApplied) return;
 
-  reset: () =>
-    set({
-      childrenByPath: {},
-      expanded: new Set(),
-      loading: new Set(),
-      errors: {},
-      selected: null,
-      selectedIsDir: false,
-      recentlyChanged: {},
-    }),
-}));
+    const patch: Partial<TreeStore> = { loading: nextLoading };
+    if (childrenChanged) patch.childrenByPath = nextChildren;
+    if (errorsChanged) patch.errors = nextErrors;
+    set(patch);
+  };
+
+  return {
+    childrenByPath: {},
+    expanded: new Set(),
+    loading: new Set(),
+    errors: {},
+    selected: null,
+    selectedIsDir: false,
+    recentlyChanged: {},
+
+    loadDir: (path) => reloadDirs([path]),
+
+    toggle: (path) => {
+      const expanded = new Set(get().expanded);
+      if (expanded.has(path)) {
+        expanded.delete(path);
+        set({ expanded });
+        return;
+      }
+      expanded.add(path);
+      set({ expanded });
+      if (!get().childrenByPath[path]) {
+        void get().loadDir(path);
+      }
+    },
+
+    collapse: (path) => {
+      const expanded = new Set(get().expanded);
+      if (expanded.delete(path)) set({ expanded });
+    },
+
+    select: (path, isDir) => set({ selected: path, selectedIsDir: isDir }),
+
+    revealPath: async (path, isDir = false) => {
+      const reqGen = generation;
+      // Every segment named here gets expanded, so a file's own name comes off
+      // the end while a directory's stays on — revealing a directory opens it.
+      const segments = path.split("/");
+      if (!isDir) segments.pop();
+      let ancestor = "";
+      for (const segment of segments) {
+        ancestor = ancestor ? `${ancestor}/${segment}` : segment;
+        if (!get().expanded.has(ancestor)) {
+          set({ expanded: new Set(get().expanded).add(ancestor) });
+        }
+        if (!get().childrenByPath[ancestor]) {
+          await get().loadDir(ancestor);
+          if (reqGen !== generation) return;
+        }
+      }
+      if (reqGen !== generation) return;
+      set({ selected: path, selectedIsDir: isDir });
+    },
+
+    reloadLoaded: () => reloadDirs(Object.keys(get().childrenByPath)),
+
+    applyFsChanges: (events) => {
+      if (events.length === 0) return;
+
+      const now = Date.now();
+      const recentlyChanged = { ...get().recentlyChanged };
+      for (const event of events) {
+        recentlyChanged[event.path] = now;
+      }
+      set({ recentlyChanged });
+
+      const childrenByPath = get().childrenByPath;
+      const loadedDirs = Object.keys(childrenByPath);
+      if (loadedDirs.length === 0) return;
+
+      const toReload = new Set<string>();
+      const knownPathsByDir = new Map<string, Set<string>>();
+
+      for (const event of events) {
+        const dir = parentDirOf(event.path);
+
+        if (isGitignorePath(event.path)) {
+          if (dir === "") {
+            for (const loadedDir of loadedDirs) toReload.add(loadedDir);
+            break;
+          }
+          const prefix = `${dir}/`;
+          for (const loadedDir of loadedDirs) {
+            if (loadedDir === dir || loadedDir.startsWith(prefix)) {
+              toReload.add(loadedDir);
+            }
+          }
+          continue;
+        }
+
+        if (toReload.has(dir) || !(dir in childrenByPath)) continue;
+
+        if (event.kind !== "modified") {
+          toReload.add(dir);
+          continue;
+        }
+
+        let known = knownPathsByDir.get(dir);
+        if (!known) {
+          known = new Set(childrenByPath[dir]!.map((node) => node.path));
+          knownPathsByDir.set(dir, known);
+        }
+        if (!known.has(event.path)) {
+          toReload.add(dir);
+        }
+      }
+
+      if (toReload.size > 0) {
+        void reloadDirs(Array.from(toReload));
+      }
+    },
+
+    pruneGlow: (now) => {
+      const recentlyChanged = get().recentlyChanged;
+      const next: Record<string, number> = {};
+      let changed = false;
+      for (const [path, at] of Object.entries(recentlyChanged)) {
+        if (now - at < GLOW_DURATION_MS) {
+          next[path] = at;
+        } else {
+          changed = true;
+        }
+      }
+      if (changed) set({ recentlyChanged: next });
+    },
+
+    clearGlow: () => set({ recentlyChanged: {} }),
+
+    reset: () => {
+      generation += 1;
+      dirSeq.clear();
+      set({
+        childrenByPath: {},
+        expanded: new Set(),
+        loading: new Set(),
+        errors: {},
+        selected: null,
+        selectedIsDir: false,
+        recentlyChanged: {},
+      });
+    },
+  };
+});

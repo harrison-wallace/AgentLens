@@ -186,4 +186,43 @@ describe("previewStore tabs", () => {
     expect(usePreviewStore.getState().tabs.length).toBe(MAX_OPEN_TABS);
     expect(usePreviewStore.getState().tabs[0]?.path).toBe("f3.ts");
   });
+
+  it("activate hits cache in one store update without flashing null payload", async () => {
+    await usePreviewStore.getState().openPermanent("a.ts");
+    await usePreviewStore.getState().openPermanent("b.ts");
+    vi.mocked(readPreview).mockClear();
+
+    const snapshots: Array<{ activePath: string | null; payloadPath: string | null }> = [];
+    const unsubscribe = usePreviewStore.subscribe((s) => {
+      snapshots.push({
+        activePath: s.activePath,
+        payloadPath: s.payload?.path ?? null,
+      });
+    });
+
+    await usePreviewStore.getState().activate("a.ts");
+    unsubscribe();
+
+    expect(vi.mocked(readPreview)).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([{ activePath: "a.ts", payloadPath: "a.ts" }]);
+  });
+
+  it("invalidate handles Set and array iterables and refreshes only when active path is included", async () => {
+    await usePreviewStore.getState().openPermanent("a.ts");
+    await usePreviewStore.getState().openPermanent("b.ts");
+    vi.mocked(readPreview).mockClear();
+
+    // Invalidating an inactive path via a Set drops its cache without refreshing active.
+    usePreviewStore.getState().invalidate(new Set(["a.ts"]));
+    expect(vi.mocked(readPreview)).not.toHaveBeenCalled();
+
+    // Invalidating the active path via an array refreshes it immediately.
+    usePreviewStore.getState().invalidate(["b.ts"]);
+    await vi.waitFor(() => expect(vi.mocked(readPreview)).toHaveBeenCalledWith("b.ts"));
+
+    // Reactivating a.ts now re-fetches because its cache entry was dropped.
+    vi.mocked(readPreview).mockClear();
+    await usePreviewStore.getState().activate("a.ts");
+    expect(vi.mocked(readPreview)).toHaveBeenCalledWith("a.ts");
+  });
 });

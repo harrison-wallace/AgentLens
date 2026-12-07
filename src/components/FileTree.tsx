@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useFeedStore } from "../stores/feedStore";
 import { useGitStore } from "../stores/gitStore";
@@ -28,7 +28,7 @@ const BADGE_CLASS: Record<GitStatusKind, string> = {
   conflicted: "text-git-conflicted",
 };
 
-export default function FileTree() {
+const FileTree = memo(function FileTree() {
   const childrenByPath = useTreeStore((s) => s.childrenByPath);
   const expanded = useTreeStore((s) => s.expanded);
   const loading = useTreeStore((s) => s.loading);
@@ -343,7 +343,9 @@ export default function FileTree() {
       </div>
     </div>
   );
-}
+});
+
+export default FileTree;
 
 /**
  * The pin toggle on a tree row. It has to live here rather than in the preview

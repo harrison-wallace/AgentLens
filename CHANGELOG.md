@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-07
+
+Backend polling, directory scanning, and UI rendering now skip redundant work
+across active workspaces.
+
+### Changed
+
+- **Cached 1-second agent polling.** `ClaudeCode`, `Grok`, and `Antigravity`
+  now cache unchanged transcript tail metadata by `(mtime, len)`, reuse
+  resolved `session_id` transcript paths, skip duplicate live-registry reads in
+  Claude Code, filter `workspace_uris` early in Antigravity, and reuse
+  read-only SQLite connections with Unix `(dev, ino)` replacement detection.
+- **Leaner snapshot, tree, browse, and watcher paths.** `snapshots::diff` now
+  looks up a single baseline key under the mutex and opens Git once instead of
+  cloning the full session map. `tree::list_files` builds its deduplication set
+  lazily, `tree::list_dir` replaces its second `WalkBuilder` with a shallow
+  `read_dir`, `tree` and `browse` use `sort_by_cached_key`, and `watcher` skips
+  `fs::metadata` on `.git`, ignored, and deleted paths while reusing
+  `file_type()` in `existing_entries_under`.
+- **Faster feed, pane drag, and header updates.** `feedStore.applyAttribution`
+  now matches attributions in a single pass with a `Map`. Top-level panes,
+  `ActivityFeed` blocks, and `SessionChip` use `React.memo`, `ActivityFeed`
+  runs its 15-second timer only when entries exist, `BurstGuard` subscribes to
+  a boolean selector, and `agentAmbient` skips unchanged `set_tray_status` IPC
+  calls.
+- **Batched tree reloads and cached preview HTML.** `treeStore` skips
+  `listDir` reloads when a known non-`.gitignore` file is modified, batches
+  multi-directory reloads into one state update, and drops stale responses
+  after `reset()`. `previewStore` serves synchronous cache hits in one update
+  without a blank flash, and `Preview` keeps a 24-entry LRU cache of rendered
+  Shiki and Markdown HTML across tab switches.
+
 ## [0.13.0] - 2026-12-07
 
 Antigravity CLI (`agy`) joins Claude Code and Grok as a supported agent

@@ -70,6 +70,14 @@ pub struct Antigravity {
     /// Cached subagent flag per session id (`nesting_depth > 0` or non-empty
     /// `parent_conversation_id`). Avoids querying SQLite on every poll.
     sidechain_cache: HashMap<String, bool>,
+    /// Cached open read-only SQLite connections keyed by root directory.
+    db_conns: HashMap<PathBuf, Connection>,
+    /// Inode/device of the cached SQLite file so atomic replacement on Unix
+    /// invalidates the cached handle instead of reading an unlinked inode.
+    #[cfg(unix)]
+    db_inodes: HashMap<PathBuf, (u64, u64)>,
+    /// Cached transcript path keyed by session id.
+    transcript_paths: HashMap<String, PathBuf>,
     pub stats: ParseStats,
 }
 
@@ -126,7 +134,6 @@ pub(crate) fn uri_to_path(raw: &str) -> String {
 struct SummaryRow {
     conversation_id: String,
     title: Option<String>,
-    workspace_uris: Vec<String>,
     status: String,
     not_fully_idle: bool,
     killed: bool,
@@ -151,18 +158,33 @@ fn open_summaries_db(root: &Path) -> Option<Connection> {
     Some(conn)
 }
 
-fn read_summaries(root: &Path) -> Vec<SummaryRow> {
-    let Some(conn) = open_summaries_db(root) else {
-        return Vec::new();
-    };
-    let Ok(mut stmt) = conn.prepare(
+fn db_file_identity(db_path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(db_path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        db_path.is_file().then_some((0, 0))
+    }
+}
+
+fn read_summaries_from_conn(
+    conn: &Connection,
+    root: &Path,
+    workspace: &Path,
+) -> rusqlite::Result<Vec<SummaryRow>> {
+    let mut stmt = conn.prepare(
         "SELECT conversation_id, title, workspace_uris, status, not_fully_idle, killed, \
          last_modified_time, parent_conversation_id \
          FROM conversation_summaries",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map([], |row| {
+    )?;
+    let rows = stmt.query_map([], |row| {
         let conversation_id: String = row.get(0)?;
         let raw_title: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
         let raw_uris: String = row.get::<_, Option<String>>(2)?.unwrap_or_default();
@@ -181,12 +203,10 @@ fn read_summaries(root: &Path) -> Vec<SummaryRow> {
             raw_time,
             parent_conversation_id,
         ))
-    }) else {
-        return Vec::new();
-    };
+    })?;
 
     let mut out = Vec::new();
-    for item in rows.flatten() {
+    for item in rows {
         let (
             conversation_id,
             raw_title,
@@ -196,11 +216,22 @@ fn read_summaries(root: &Path) -> Vec<SummaryRow> {
             killed,
             raw_time,
             parent_conversation_id,
-        ) = item;
+        ) = match item {
+            Ok(row) => row,
+            Err(err @ rusqlite::Error::SqliteFailure(..)) => return Err(err),
+            Err(_) => continue,
+        };
         if conversation_id.is_empty() {
             continue;
         }
         let workspace_uris: Vec<String> = serde_json::from_str(&raw_uris).unwrap_or_default();
+        let matches_workspace = workspace_uris
+            .iter()
+            .map(|uri| uri_to_path(uri))
+            .any(|path| is_within_workspace(&path, workspace));
+        if !matches_workspace {
+            continue;
+        }
         let title = {
             let trimmed = raw_title.trim();
             if trimmed.is_empty() {
@@ -215,7 +246,6 @@ fn read_summaries(root: &Path) -> Vec<SummaryRow> {
         out.push(SummaryRow {
             conversation_id,
             title,
-            workspace_uris,
             status,
             not_fully_idle,
             killed,
@@ -223,7 +253,7 @@ fn read_summaries(root: &Path) -> Vec<SummaryRow> {
             parent_conversation_id,
         });
     }
-    out
+    Ok(out)
 }
 
 /// Guard against path traversal when a `session_id` comes from an external
@@ -433,13 +463,85 @@ fn events_from(
 }
 
 impl Antigravity {
-    fn transcript_path(&self, session: &SessionRef, roots: &[PathBuf]) -> Option<PathBuf> {
+    fn drop_db_conn(&mut self, root: &Path) {
+        self.db_conns.remove(root);
+        #[cfg(unix)]
+        self.db_inodes.remove(root);
+    }
+
+    fn query_db_with_retry<T>(
+        &mut self,
+        root: &Path,
+        mut query: impl FnMut(&Connection) -> rusqlite::Result<T>,
+    ) -> Option<rusqlite::Result<T>> {
+        let db_path = root.join("conversation_summaries.db");
+        let Some(identity) = db_file_identity(&db_path) else {
+            self.drop_db_conn(root);
+            return None;
+        };
+        #[cfg(unix)]
+        if self.db_inodes.get(root).copied() != Some(identity) {
+            self.drop_db_conn(root);
+        }
+        #[cfg(not(unix))]
+        let _ = identity;
+
+        if !self.db_conns.contains_key(root) {
+            let conn = open_summaries_db(root)?;
+            self.db_conns.insert(root.to_path_buf(), conn);
+            #[cfg(unix)]
+            self.db_inodes.insert(root.to_path_buf(), identity);
+        }
+
+        let first = {
+            let conn = self.db_conns.get(root)?;
+            query(conn)
+        };
+        match first {
+            Ok(val) => Some(Ok(val)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                Some(Err(rusqlite::Error::QueryReturnedNoRows))
+            }
+            Err(_) => {
+                self.drop_db_conn(root);
+                let new_identity = db_file_identity(&db_path)?;
+                let conn = open_summaries_db(root)?;
+                let retry = query(&conn);
+                if matches!(retry, Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows)) {
+                    self.db_conns.insert(root.to_path_buf(), conn);
+                    #[cfg(unix)]
+                    self.db_inodes.insert(root.to_path_buf(), new_identity);
+                    #[cfg(not(unix))]
+                    let _ = new_identity;
+                }
+                Some(retry)
+            }
+        }
+    }
+
+    fn read_summaries(&mut self, root: &Path, workspace: &Path) -> Vec<SummaryRow> {
+        match self.query_db_with_retry(root, |conn| read_summaries_from_conn(conn, root, workspace))
+        {
+            Some(Ok(rows)) => rows,
+            Some(Err(_)) | None => Vec::new(),
+        }
+    }
+
+    fn transcript_path(&mut self, session: &SessionRef, roots: &[PathBuf]) -> Option<PathBuf> {
+        if let Some(cached) = self.transcript_paths.get(&session.id) {
+            if cached.is_file() {
+                return Some(cached.clone());
+            }
+            self.transcript_paths.remove(&session.id);
+        }
         for root in roots {
             if !looks_like_root(root) {
                 continue;
             }
             let candidate = transcript_path_in(root, &session.id)?;
             if candidate.is_file() {
+                self.transcript_paths
+                    .insert(session.id.clone(), candidate.clone());
                 return Some(candidate);
             }
         }
@@ -451,16 +553,16 @@ impl Antigravity {
             return cached;
         }
         for root in roots {
-            let Some(conn) = open_summaries_db(root) else {
-                continue;
-            };
-            let result: rusqlite::Result<(Option<String>, Option<i64>)> = conn.query_row(
-                "SELECT parent_conversation_id, nesting_depth \
-                 FROM conversation_summaries WHERE conversation_id = ?1",
-                [session_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            );
-            if let Ok((parent, depth)) = result {
+            let result = self.query_db_with_retry(root, |conn| {
+                conn.query_row(
+                    "SELECT parent_conversation_id, nesting_depth \
+                     FROM conversation_summaries WHERE conversation_id = ?1",
+                    [session_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+            });
+            if let Some(Ok((parent, depth))) = result {
+                let (parent, depth): (Option<String>, Option<i64>) = (parent, depth);
                 let sidechain = depth.unwrap_or(0) > 0 || !parent.unwrap_or_default().is_empty();
                 self.sidechain_cache
                     .insert(session_id.to_string(), sidechain);
@@ -484,7 +586,7 @@ impl AgentProvider for Antigravity {
         looks_like_root(dir)
     }
 
-    fn discover(&self, workspace: &Path, roots: &[PathBuf]) -> Vec<SessionRef> {
+    fn discover(&mut self, workspace: &Path, roots: &[PathBuf]) -> Vec<SessionRef> {
         let now = now_millis();
         let mut by_id: HashMap<String, SessionRef> = HashMap::new();
 
@@ -492,15 +594,7 @@ impl AgentProvider for Antigravity {
             if !looks_like_root(root) {
                 continue;
             }
-            for row in read_summaries(root) {
-                let matches_workspace = row
-                    .workspace_uris
-                    .iter()
-                    .map(|uri| uri_to_path(uri))
-                    .any(|path| is_within_workspace(&path, workspace));
-                if !matches_workspace {
-                    continue;
-                }
+            for row in self.read_summaries(root, workspace) {
                 let activity = activity_for_row(root, &row, now);
                 let entry = SessionRef {
                     id: row.conversation_id.clone(),
@@ -837,7 +931,7 @@ mod tests {
         // Closed session has an unlocked presence file.
         std::fs::write(root.join("presence").join("closed-session.lock"), "").unwrap();
 
-        let provider = Antigravity::new();
+        let mut provider = Antigravity::new();
         let found = provider.discover(workspace(), &[root.to_path_buf()]);
         let by_id: HashMap<&str, &SessionRef> = found.iter().map(|s| (s.id.as_str(), s)).collect();
 
@@ -988,10 +1082,96 @@ mod tests {
     fn missing_or_corrupt_database_degrades_to_empty_without_panicking() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("conversation_summaries.db"), "not sqlite").unwrap();
-        let provider = Antigravity::new();
+        let mut provider = Antigravity::new();
         assert!(provider.claims_root(dir.path()));
         assert!(provider
             .discover(workspace(), &[dir.path().to_path_buf()])
             .is_empty());
+    }
+
+    #[test]
+    fn db_connection_is_reused_and_recovers_when_database_is_replaced() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Antigravity>();
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let roots = vec![root.to_path_buf()];
+        let db_path = root.join("conversation_summaries.db");
+
+        let conn = create_summaries_db(root);
+        insert_summary(
+            &conn,
+            "s-initial",
+            "Initial",
+            r#"["file:///work/demo"]"#,
+            "CASCADE_RUN_STATUS_IDLE",
+            0,
+            0,
+            "2026-12-07 09:30:00.000+00:00",
+            "",
+            0,
+        );
+        drop(conn);
+
+        let mut provider = Antigravity::new();
+        let first = provider.discover(workspace(), &roots);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].id, "s-initial");
+        assert!(provider.db_conns.contains_key(root));
+
+        // Second discover reuses the cached connection and returns the same result.
+        let second = provider.discover(workspace(), &roots);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].id, "s-initial");
+        assert_eq!(provider.db_conns.len(), 1);
+
+        // Corrupt / overwrite the DB: query fails, drops connection, degrades to empty.
+        std::fs::write(&db_path, "not sqlite").unwrap();
+        assert!(provider.discover(workspace(), &roots).is_empty());
+        assert!(!provider.db_conns.contains_key(root));
+
+        // Recreate the DB with a new session: provider reopens cleanly and discovers it.
+        std::fs::remove_file(&db_path).unwrap();
+        let conn2 = create_summaries_db(root);
+        insert_summary(
+            &conn2,
+            "s-reopened",
+            "Reopened",
+            r#"["file:///work/demo"]"#,
+            "CASCADE_RUN_STATUS_IDLE",
+            0,
+            0,
+            "2026-12-07 09:31:00.000+00:00",
+            "",
+            0,
+        );
+        drop(conn2);
+
+        let third = provider.discover(workspace(), &roots);
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].id, "s-reopened");
+        assert!(provider.db_conns.contains_key(root));
+
+        // Replace directly with another valid DB without an intermediate corrupt read.
+        std::fs::remove_file(&db_path).unwrap();
+        let conn3 = create_summaries_db(root);
+        insert_summary(
+            &conn3,
+            "s-replaced",
+            "Replaced",
+            r#"["file:///work/demo"]"#,
+            "CASCADE_RUN_STATUS_IDLE",
+            0,
+            0,
+            "2026-12-07 09:32:00.000+00:00",
+            "",
+            0,
+        );
+        drop(conn3);
+
+        let fourth = provider.discover(workspace(), &roots);
+        assert_eq!(fourth.len(), 1);
+        assert_eq!(fourth[0].id, "s-replaced");
     }
 }

@@ -457,8 +457,10 @@ fn adopt_new_dirs(
         }
         adopted.extend(
             existing_entries_under(&dir, filters.visibility.show_ignored)
-                .iter()
-                .filter_map(|path| to_fs_event(root, path, FsEventKind::Created, path.is_dir(), at))
+                .into_iter()
+                .filter_map(|(path, is_dir)| {
+                    to_fs_event(root, &path, FsEventKind::Created, is_dir, at)
+                })
                 .filter(|event| !filters.is_ignored(&event.path, event.is_dir)),
         );
         if adopted.len() >= MAX_BATCH {
@@ -469,13 +471,17 @@ fn adopt_new_dirs(
 }
 
 /// Everything under `from`, excluding `from` itself, with ignored subtrees
-/// pruned. Capped, so moving a large directory in can't stall the batch.
-fn existing_entries_under(from: &Path, show_ignored: bool) -> Vec<PathBuf> {
+/// pruned, paired with its `is_dir` flag from the walk's cached `file_type`.
+/// Capped, so moving a large directory in can't stall the batch.
+fn existing_entries_under(from: &Path, show_ignored: bool) -> Vec<(PathBuf, bool)> {
     watchable_walker(from, show_ignored)
         .build()
         .filter_map(|entry| entry.ok())
-        .map(|entry| entry.into_path())
-        .filter(|path| path != from)
+        .filter(|entry| entry.path() != from)
+        .map(|entry| {
+            let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+            (entry.into_path(), is_dir)
+        })
         .take(MAX_BATCH)
         .collect()
 }
@@ -525,45 +531,73 @@ fn to_fs_event(
 /// stays `Deleted` since batches are chronologically ordered), preserving
 /// first-seen path order, capped at `max`. Pure.
 fn coalesce(events: Vec<FsEvent>, max: usize) -> Vec<FsEvent> {
-    let mut order: Vec<String> = Vec::new();
-    let mut by_path: HashMap<String, FsEvent> = HashMap::new();
+    let cap = events.len().min(max);
+    let mut out: Vec<FsEvent> = Vec::with_capacity(cap);
+    let mut index_by_path: HashMap<String, usize> = HashMap::with_capacity(cap);
 
     for event in events {
-        match by_path.get_mut(&event.path) {
-            Some(existing) => {
-                existing.kind = event.kind;
-                existing.is_dir = event.is_dir;
-                existing.at = event.at;
-            }
-            None => {
-                order.push(event.path.clone());
-                by_path.insert(event.path.clone(), event);
-            }
+        if let Some(&idx) = index_by_path.get(&event.path) {
+            let existing = &mut out[idx];
+            existing.kind = event.kind;
+            existing.is_dir = event.is_dir;
+            existing.at = event.at;
+        } else if out.len() < max {
+            let idx = out.len();
+            index_by_path.insert(event.path.clone(), idx);
+            out.push(event);
         }
     }
 
-    order
-        .into_iter()
-        .take(max)
-        .filter_map(|path| by_path.remove(&path))
-        .collect()
+    out
 }
 
-/// Turn one debounced event into zero or more `FsEvent`s. Stats each path
-/// for `is_dir` (best-effort — `false` if the path no longer exists), so
-/// this touches the filesystem and isn't part of the pure core above.
-fn map_debounced_event(root: &Path, event: &DebouncedEvent, at: i64) -> Vec<FsEvent> {
+/// Turn one debounced event into `FsEvent`s in `out`, updating
+/// `git_dir_touched` and dropping ignored paths. Resolves relative paths
+/// before touching the filesystem so `.git`, built-in ignored subtrees,
+/// outside-root paths, and deleted paths skip `fs::metadata`.
+fn map_debounced_event(
+    root: &Path,
+    filters: &Filters,
+    event: &DebouncedEvent,
+    at: i64,
+    git_dir_touched: &mut bool,
+    out: &mut Vec<FsEvent>,
+) {
     let Some(kind) = classify_kind(event.kind) else {
-        return Vec::new();
+        return;
     };
-    event
-        .paths
-        .iter()
-        .filter_map(|path| {
-            let is_dir = fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false);
-            to_fs_event(root, path, kind, is_dir, at)
-        })
-        .collect()
+    for path in &event.paths {
+        let Some(relative) = to_workspace_relative(root, path) else {
+            continue;
+        };
+        if touches_git_dir(&relative) {
+            *git_dir_touched = true;
+            continue;
+        }
+        // `Filters::is_ignored` drops empty paths and built-in ignored dirs
+        // regardless of `is_dir`, so skip `stat` on them too.
+        if relative.is_empty()
+            || relative
+                .split('/')
+                .any(|part| BUILTIN_IGNORED_DIRS.contains(&part))
+        {
+            continue;
+        }
+        let is_dir = if kind == FsEventKind::Deleted {
+            false
+        } else {
+            fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+        };
+        if filters.is_ignored(&relative, is_dir) {
+            continue;
+        }
+        out.push(FsEvent {
+            kind,
+            path: relative,
+            is_dir,
+            at,
+        });
+    }
 }
 
 /// True if `relative` is inside the repository's own `.git` directory. Those
@@ -596,16 +630,19 @@ fn handle_batch(
     events: Vec<DebouncedEvent>,
 ) {
     let at = now_millis();
-    let raw: Vec<FsEvent> = events
-        .iter()
-        .flat_map(|event| map_debounced_event(root, event, at))
-        .collect();
-    let git_dir_touched = raw.iter().any(|event| touches_git_dir(&event.path));
-    let filtered: Vec<FsEvent> = raw
-        .into_iter()
-        .filter(|event| !filters.is_ignored(&event.path, event.is_dir))
-        .collect();
-    let batch = coalesce(filtered, MAX_BATCH);
+    let mut git_dir_touched = false;
+    let mut filtered = Vec::with_capacity(events.len());
+    for event in &events {
+        map_debounced_event(
+            root,
+            filters,
+            event,
+            at,
+            &mut git_dir_touched,
+            &mut filtered,
+        );
+    }
+    let mut batch = coalesce(filtered, MAX_BATCH);
 
     if batch.is_empty() && !git_dir_touched {
         return;
@@ -615,11 +652,10 @@ fn handle_batch(
         // Adopting first means content that arrived with a new directory is
         // part of the same emitted batch rather than a second one.
         let adopted = adopt_new_dirs(manager, root, filters, &batch, generation, at);
-        let batch = if adopted.is_empty() {
-            batch
-        } else {
-            coalesce([batch, adopted].concat(), MAX_BATCH)
-        };
+        if !adopted.is_empty() {
+            batch.extend(adopted);
+            batch = coalesce(batch, MAX_BATCH);
+        }
         sink.fs_changes(&batch);
     }
 
@@ -1001,5 +1037,128 @@ mod tests {
         assert_eq!(result.len(), 500);
         assert_eq!(result[0].path, "file0.rs");
         assert_eq!(result[499].path, "file499.rs");
+    }
+
+    #[test]
+    fn coalesce_updates_accepted_path_even_after_cap_is_reached() {
+        let mut events: Vec<FsEvent> = (0..5)
+            .map(|i| fs_event(&format!("file{i}.rs"), FsEventKind::Created))
+            .collect();
+        events.push(fs_event("file0.rs", FsEventKind::Deleted));
+        let result = coalesce(events, 3);
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0].path, "file0.rs");
+        assert_eq!(result[0].kind, FsEventKind::Deleted);
+    }
+
+    #[test]
+    fn map_debounced_event_tracks_git_dir_and_skips_ignored_and_deleted_stats() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        stdfs::create_dir_all(root.join(".git")).unwrap();
+        stdfs::create_dir_all(root.join("src")).unwrap();
+        stdfs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        stdfs::write(root.join("src/main.rs"), "").unwrap();
+
+        let filters = filters_for(root, false);
+        let mut git_dir_touched = false;
+        let mut out = Vec::new();
+        let now = std::time::Instant::now();
+
+        let git_event = DebouncedEvent::new(
+            notify::Event::new(EventKind::Modify(ModifyKind::Data(
+                notify::event::DataChange::Content,
+            )))
+            .add_path(root.join(".git/index")),
+            now,
+        );
+        map_debounced_event(
+            root,
+            &filters,
+            &git_event,
+            10,
+            &mut git_dir_touched,
+            &mut out,
+        );
+        assert!(git_dir_touched);
+        assert!(out.is_empty());
+
+        let mixed_event = DebouncedEvent::new(
+            notify::Event::new(EventKind::Create(CreateKind::Any))
+                .add_path(root.join("src"))
+                .add_path(root.join("node_modules/pkg"))
+                .add_path(PathBuf::from("/outside/workspace/file.rs")),
+            now,
+        );
+        map_debounced_event(
+            root,
+            &filters,
+            &mixed_event,
+            20,
+            &mut git_dir_touched,
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![FsEvent {
+                kind: FsEventKind::Created,
+                path: "src".to_string(),
+                is_dir: true,
+                at: 20,
+            }]
+        );
+
+        // Even if a path still exists on disk, a Deleted event records `is_dir: false`.
+        let deleted_dir_event = DebouncedEvent::new(
+            notify::Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(root.join("src")),
+            now,
+        );
+        out.clear();
+        map_debounced_event(
+            root,
+            &filters,
+            &deleted_dir_event,
+            30,
+            &mut git_dir_touched,
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![FsEvent {
+                kind: FsEventKind::Deleted,
+                path: "src".to_string(),
+                is_dir: false,
+                at: 30,
+            }]
+        );
+    }
+
+    #[test]
+    fn existing_entries_under_pairs_paths_with_is_dir_and_excludes_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        stdfs::create_dir_all(root.join(".git")).unwrap();
+        stdfs::write(root.join(".gitignore"), "ignored_dir/\n").unwrap();
+        stdfs::create_dir_all(root.join("sub/nested")).unwrap();
+        stdfs::write(root.join("sub/file.txt"), "").unwrap();
+        stdfs::create_dir_all(root.join("ignored_dir")).unwrap();
+        stdfs::write(root.join("ignored_dir/secret.txt"), "").unwrap();
+        stdfs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+
+        let mut got: Vec<(String, bool)> = existing_entries_under(root, false)
+            .into_iter()
+            .map(|(path, is_dir)| (to_workspace_relative(root, &path).unwrap(), is_dir))
+            .collect();
+        got.sort();
+
+        assert_eq!(
+            got,
+            vec![
+                (".gitignore".to_string(), false),
+                ("sub".to_string(), true),
+                ("sub/file.txt".to_string(), false),
+                ("sub/nested".to_string(), true),
+            ]
+        );
     }
 }

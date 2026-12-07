@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import PreviewTabs from "./PreviewTabs";
 import { usePreviewStore, type DiffMode, type PreviewMode } from "../stores/previewStore";
 import { useGitStore } from "../stores/gitStore";
@@ -20,6 +20,28 @@ import { resolveTheme, useAppearanceStore } from "../stores/appearanceStore";
 /** Unchanged lines kept either side of a change in the diff view. */
 const DIFF_CONTEXT_LINES = 3;
 
+/** Bounded LRU cache of rendered Shiki/Markdown HTML across tab switches. */
+const RENDERED_HTML_CACHE_CAP = 24;
+const renderedHtmlCache = new Map<string, string>();
+
+function touchCachedHtml(key: string): string | undefined {
+  const hit = renderedHtmlCache.get(key);
+  if (hit !== undefined) {
+    renderedHtmlCache.delete(key);
+    renderedHtmlCache.set(key, hit);
+  }
+  return hit;
+}
+
+function putCachedHtml(key: string, html: string): void {
+  renderedHtmlCache.delete(key);
+  renderedHtmlCache.set(key, html);
+  if (renderedHtmlCache.size > RENDERED_HTML_CACHE_CAP) {
+    const oldest = renderedHtmlCache.keys().next().value;
+    if (oldest !== undefined) renderedHtmlCache.delete(oldest);
+  }
+}
+
 function emptyDiffMessage(mode: DiffMode): string {
   switch (mode) {
     case "diff":
@@ -31,7 +53,7 @@ function emptyDiffMessage(mode: DiffMode): string {
   }
 }
 
-export default function Preview() {
+const Preview = memo(function Preview() {
   const activePath = usePreviewStore((s) => s.activePath);
   const tabs = usePreviewStore((s) => s.tabs);
   const payload = usePreviewStore((s) => s.payload);
@@ -91,7 +113,9 @@ export default function Preview() {
       </div>
     </div>
   );
-}
+});
+
+export default Preview;
 
 /** Handing a file to the OS can fail (no handler, file gone); the failure
  * belongs next to the button rather than as an unhandled rejection. */
@@ -173,30 +197,39 @@ function CurrentView({ payload }: { payload: PreviewPayload }) {
 }
 
 function TextPreview({ text, language }: { text: string; language: string }) {
-  const [html, setHtml] = useState<string | null>(null);
   // Mermaid bakes theme colours into the SVG, so a theme switch must rerender.
   const theme = useAppearanceStore((s) => resolveTheme(s.theme));
+  const cacheKey = canRenderRich(text)
+    ? language === "markdown"
+      ? `md:${theme}:${text}`
+      : `shiki:${language}:${text}`
+    : null;
+  const cachedHtml = cacheKey !== null ? renderedHtmlCache.get(cacheKey) : undefined;
+  const [rendered, setRendered] = useState<{ key: string; html: string } | null>(() =>
+    cacheKey !== null && cachedHtml !== undefined ? { key: cacheKey, html: cachedHtml } : null,
+  );
 
   useEffect(() => {
+    if (cacheKey === null) return;
+    if (touchCachedHtml(cacheKey) !== undefined) return;
+
     let cancelled = false;
-    setHtml(null);
-
-    // Past the size cap the file is shown as plain text: one React text node
-    // instead of a span per token.
-    if (!canRenderRich(text)) return;
-
     const render =
       language === "markdown" ? renderMarkdown(text, { theme }) : highlightToHtml(text, language);
     void render.then((result) => {
       // The user can select another file while a grammar is still loading;
       // dropping the stale result keeps the wrong content off screen.
-      if (!cancelled) setHtml(result);
+      if (cancelled || result === null) return;
+      putCachedHtml(cacheKey, result);
+      setRendered({ key: cacheKey, html: result });
     });
 
     return () => {
       cancelled = true;
     };
-  }, [text, language, theme]);
+  }, [cacheKey, text, language, theme]);
+
+  const html = cachedHtml ?? (rendered?.key === cacheKey ? rendered.html : null);
 
   // Rendered markdown and highlighted code both contain anchors. Following
   // one would navigate the whole webview away from the app, so clicks on

@@ -62,10 +62,7 @@ pub fn list(path: Option<&str>) -> CommandResult<BrowseListing> {
     // Case-insensitively, and with dot-directories after the rest: they are
     // rarely what someone is looking for, but hiding them outright would make
     // a workspace that happens to live in one unreachable.
-    entries.sort_by(|a, b| {
-        let hidden = a.name.starts_with('.').cmp(&b.name.starts_with('.'));
-        hidden.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    entries.sort_by_cached_key(|e| (e.name.starts_with('.'), e.name.to_lowercase()));
     let truncated = entries.len() > MAX_ENTRIES;
     entries.truncate(MAX_ENTRIES);
 
